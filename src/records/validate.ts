@@ -169,3 +169,18 @@ export const parseSession = (f: Form) => {
     outcome,
   })
 }
+
+export const marketVisitFields = ['visited_on', 'memo'] as const
+
+// 出店イベントの来場（POST /markets/:editionId/visits）。visited_on は必須で、未来の日（today より後）は不可。
+// 開催回の期間とは照らし合わせない
+export const parseMarketVisit = (f: Form, { today }: { today: string }) => {
+  const errors: string[] = []
+  const visitedOn = field(errors, '来場日', f.visited_on, date(), true)
+  if (visitedOn && visitedOn > today) errors.push('来場日に未来の日付は使えません。')
+  const memo = field(errors, 'メモ', f.memo, str(500, { multiline: true }))
+  return done<{ visitedOn: string; memo: string | null }>(errors, {
+    visitedOn: visitedOn ?? '',
+    memo,
+  })
+}
