@@ -3,6 +3,7 @@
 // 記録系テーブルをこのファイル以外から import しないことは scripts/check-scoped.mjs で検査する。
 
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm'
+import { isUniqueViolation } from '../lib/db-error'
 import { ulid } from '../lib/id'
 import type { ImageSource } from '../lib/image-url'
 import { nowIso, todayJst } from '../lib/time'
@@ -17,6 +18,9 @@ import {
   genre,
   identity,
   image,
+  market,
+  marketEdition,
+  marketVisit,
   organization,
   type runChannels,
   session,
@@ -191,6 +195,13 @@ export type OwnProfile = {
   createdAt: string
 }
 
+// 出店イベントの来場（market_visit）。本人だけに出す（フレンド・他人・人数には出さない）
+export type OwnMarketVisit = { id: string; visitedOn: string; memo: string | null }
+
+export type OwnExportMarketVisit = OwnMarketVisit & {
+  edition: { id: string; label: string; marketName: string }
+}
+
 export type OwnRepo = {
   profile(): Promise<OwnProfile>
   updateDisplayName(name: string): Promise<void>
@@ -254,6 +265,21 @@ export type OwnRepo = {
   exportPart(part: number, opts: { spoiler: boolean }): Promise<OwnExportAttempt[]>
   // マイリスト全件。created_at ASC で最大 limit 件（既定 EXPORT_WISHLIST_LIMIT）。超えたら truncated
   exportWishlist(limit?: number): Promise<{ items: OwnExportWish[]; truncated: boolean }>
+  // 開催回ページの自分の来場。visited_on DESC
+  marketVisitsOf(editionId: string): Promise<OwnMarketVisit[]>
+  // /markets の印「行った」。来場のある開催回の id
+  visitedEditionIds(): Promise<Set<string>>
+  // 開催回の存在は呼び出し側が確かめる。同じ日が既にあれば false（UNIQUE 違反）
+  addMarketVisit(
+    editionId: string,
+    input: { visitedOn: string; memo: string | null },
+  ): Promise<boolean>
+  // 他人の id・無い id・別の開催回の来場は false
+  deleteMarketVisit(editionId: string, visitId: string): Promise<boolean>
+  // ふりかえりの「来場したイベント n 回」（来場のある開催回の数。同じ開催回に 2 日行っても 1 回）
+  marketVisitCount(): Promise<number>
+  // エクスポート。visited_on ASC, id ASC で全件
+  exportMarketVisits(): Promise<OwnExportMarketVisit[]>
 }
 
 // フレンドに見せる記録 1 件（v_friend_attempt）。この 6 つ以外の列を持たない（docs/auth.md §6）
@@ -859,6 +885,83 @@ const ownRepo = (db: Db, viewerId: string): OwnRepo => ({
       createdAt: r.createdAt,
     }))
     return { items, truncated: rows.length > limit }
+  },
+
+  async marketVisitsOf(editionId) {
+    return db
+      .select({ id: marketVisit.id, visitedOn: marketVisit.visitedOn, memo: marketVisit.memo })
+      .from(marketVisit)
+      .where(and(eq(marketVisit.userId, viewerId), eq(marketVisit.marketEditionId, editionId)))
+      .orderBy(desc(marketVisit.visitedOn), desc(marketVisit.id))
+  },
+
+  async visitedEditionIds() {
+    const rows = await db
+      .selectDistinct({ id: marketVisit.marketEditionId })
+      .from(marketVisit)
+      .where(eq(marketVisit.userId, viewerId))
+    return new Set(rows.map((r) => r.id))
+  },
+
+  // 確かめてから書くまでの間の二重登録（二度押しなど）も UNIQUE 違反で false にする
+  async addMarketVisit(editionId, { visitedOn, memo }) {
+    try {
+      await db.insert(marketVisit).values({
+        id: ulid(),
+        userId: viewerId,
+        marketEditionId: editionId,
+        visitedOn,
+        memo,
+      })
+      return true
+    } catch (e) {
+      if (isUniqueViolation(e)) return false
+      throw e
+    }
+  },
+
+  async deleteMarketVisit(editionId, visitId) {
+    const rows = await db
+      .delete(marketVisit)
+      .where(
+        and(
+          eq(marketVisit.id, visitId),
+          eq(marketVisit.marketEditionId, editionId),
+          eq(marketVisit.userId, viewerId),
+        ),
+      )
+      .returning({ id: marketVisit.id })
+    return rows.length > 0
+  },
+
+  async marketVisitCount() {
+    const row = await db
+      .select({ n: sql<number>`count(DISTINCT ${marketVisit.marketEditionId})` })
+      .from(marketVisit)
+      .where(eq(marketVisit.userId, viewerId))
+      .get()
+    return row?.n ?? 0
+  },
+
+  async exportMarketVisits() {
+    const rows = await db
+      .select({
+        id: marketVisit.id,
+        visitedOn: marketVisit.visitedOn,
+        memo: marketVisit.memo,
+        editionId: marketEdition.id,
+        label: marketEdition.label,
+        marketName: market.name,
+      })
+      .from(marketVisit)
+      .innerJoin(marketEdition, eq(marketEdition.id, marketVisit.marketEditionId))
+      .innerJoin(market, eq(market.id, marketEdition.marketId))
+      .where(eq(marketVisit.userId, viewerId))
+      .orderBy(asc(marketVisit.visitedOn), asc(marketVisit.id))
+    return rows.map(({ editionId, label, marketName, ...r }) => ({
+      ...r,
+      edition: { id: editionId, label, marketName },
+    }))
   },
 })
 

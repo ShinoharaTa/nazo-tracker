@@ -26,6 +26,8 @@ export type StatsPageProps = {
   capped: boolean
   // oldestDays はいちばん古い登録からの日数（ふりかえりだけに出す。無ければ出さない）
   wishlist: { total: number; played: number; oldestDays?: number | null }
+  // 出店イベントの来場の件数（ふりかえりだけに渡す）
+  marketVisits?: number
 }
 
 const pct = (r: number | null) => (r === null ? '—' : `${Math.round(r * 100)}%`)
@@ -342,6 +344,10 @@ const LookbackView = (p: ViewProps<'all'>) => {
           </div>
         </>
       )}
+      <div class="sect">
+        <h2>出店イベント</h2>
+        <p>来場したイベント {p.marketVisits ?? 0} 回</p>
+      </div>
       <Wishlist {...p} />
       <p class="note" style="margin-top:14px">
         遊んだ数 =

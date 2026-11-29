@@ -1,7 +1,7 @@
 // 自分のデータのエクスポート（docs/data-model.md §7）の組み立て。純関数。
 // ネタバレメモを含み得るので UI 部品には渡さず、ここで直列化して応答にする
 
-import type { OwnExportAttempt, OwnExportWish } from '../db/scoped'
+import type { OwnExportAttempt, OwnExportMarketVisit, OwnExportWish } from '../db/scoped'
 
 // 記録 0 件でも part 1 は空のファイルとして出す
 export const partsOf = (attempts: number, perPart: number): number =>
@@ -63,7 +63,7 @@ const attemptJson = (a: OwnExportAttempt) => ({
 })
 
 // wishlist は part 1 のときだけ渡す（null なら wishlist / wishlist_truncated のキーを出さない）。
-// truncated は EXPORT_WISHLIST_LIMIT で切れたとき true
+// truncated は EXPORT_WISHLIST_LIMIT で切れたとき true。marketVisits も part 1 だけ（null ならキーを出さない）
 export const buildExportJson = (input: {
   exportedAt: string
   part: number
@@ -71,6 +71,7 @@ export const buildExportJson = (input: {
   spoiler: boolean
   attempts: OwnExportAttempt[]
   wishlist: { items: OwnExportWish[]; truncated: boolean } | null
+  marketVisits: OwnExportMarketVisit[] | null
 }): string =>
   JSON.stringify({
     version: 1,
@@ -87,6 +88,20 @@ export const buildExportJson = (input: {
             created_at: w.createdAt,
           })),
           wishlist_truncated: input.wishlist.truncated,
+        }
+      : {}),
+    ...(input.marketVisits
+      ? {
+          market_visits: input.marketVisits.map((v) => ({
+            id: v.id,
+            market_edition: {
+              id: v.edition.id,
+              label: v.edition.label,
+              market: v.edition.marketName,
+            },
+            visited_on: v.visitedOn,
+            memo: v.memo,
+          })),
         }
       : {}),
   })
@@ -183,3 +198,16 @@ const wishColumns: CsvColumn<OwnExportWish>[] = [
 ]
 
 export const wishlistCsv = (items: OwnExportWish[]): string => toCsv(wishColumns, items)
+
+const marketVisitColumns: CsvColumn<OwnExportMarketVisit>[] = [
+  { name: 'id', value: (v) => v.id },
+  { name: 'market_edition_id', value: (v) => v.edition.id },
+  { name: 'market_name', text: true, value: (v) => v.edition.marketName },
+  { name: 'edition_label', text: true, value: (v) => v.edition.label },
+  { name: 'visited_on', value: (v) => v.visitedOn },
+  { name: 'memo', text: true, value: (v) => v.memo },
+]
+
+// 出店イベントの来場。並びは visited_on ASC（exportMarketVisits）
+export const marketVisitsCsv = (visits: OwnExportMarketVisit[]): string =>
+  toCsv(marketVisitColumns, visits)

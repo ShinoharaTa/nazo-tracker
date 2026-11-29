@@ -66,13 +66,13 @@ flowchart LR
   O[オーナー(スマホ SSH)] -- 承認 UI --> W
   subgraph SRV[このサーバー]
     CC[Claude Code セッション]
-    CLI[nazo-admin CLI]
+    NZ[nazo MCP<br/>ローカル stdio]
     MCP[escape MCP]
-    CC --> CLI
+    CC --> NZ
     CC --> MCP
   end
   O -- 「キュー処理して」 --> CC
-  CLI -- agent トークンで提案を POST --> W
+  NZ -- agent トークンで提案を POST --> W
   MCP -- 公開情報 --> E[escape.id]
   CC -- WebFetch --> S[公式サイト / gamemarket.jp / BOOTH]
   CC -- listRecords --> PDS[(trailcast PDS)]
@@ -88,7 +88,7 @@ flowchart LR
 
 - **作品 (work)** と **回 (run)** を分ける。escape.id URL は公演ごと（例 `e-usonohonya2026`）なので **run に付く**。再演・別会場・別名義は run を増やす。
 - **団体 (organization)** は別名テーブルで改名・表記ゆれを吸収。run に当時の名義 `billed_as` を保存。
-- **販売先 (shop)**、**出店 (market → market_edition → booth)** を持つ。持ち帰り謎の販路は複数あり得る前提で、販売サイトごとの run（`channel = sale`）＋出店の booth_item で追跡（data-model.md の `v_work_channels`）。
+- **販売先 (shop)**、**出店 (market → market_edition → booth)** を持つ。持ち帰り謎の販路は複数あり得る前提で、販売サイトごとの run（`channel = sale`）＋出店の booth_item で追跡（data-model.md の `v_work_channels`。D1 ビューにせず `workChannels` 関数）。
 - **記録 (attempt)** はユーザーごと・作品ごとの「挑戦」。`status` = 買った / 進行中 / クリア / 失敗 / 断念。軽い記録は attempt 1 行だけ。詳しい記録は **進行ログ (session)** を複数ぶら下げる（日付・所要時間・同行者・メモ・場所）。
 - 記録の評価項目: **難易度 (1-5)・物量 (1-5)・ジャンル（固定 8 種から複数選択）・通常メモ・ネタバレメモ（別列、本人のみ）**。本人向け統計で難易度別成功率・ジャンル別成功率などの「得意傾向」を出す（§3.2、data-model.md §6）。
 - **フレンド**（招待リンク → 申請 → 承認の相互）には **v1 ではステータス（作品・status・日付）だけ**を見せる。細かい公開範囲設定は P11（§6.3、決定）。フレンド以外には一切見せない。
@@ -223,11 +223,11 @@ flowchart LR
 
 | 案 | 内容 | メリット | デメリット | 実装 | 運用 |
 |---|---|---|---|---|---|
-| E-1 Claude Code セッションで `/process-queue`（推薦） | SSH → `c nazo-tracker` → 「キュー処理して」。CLI でキュー取得、MCP/WebFetch で調査、提案 POST | 今の運用そのまま。MCP・サブスク認証を流用。失敗時に対話で直せる | tmux を開く必要 | 小 | 無 |
+| E-1 Claude Code セッションで `/process-queue`（推薦） | SSH → `c nazo-tracker` → 「キュー処理して」。nazo MCP（ローカル stdio）でキュー取得、escape MCP/WebFetch で調査、提案 POST | 今の運用そのまま。MCP・サブスク認証を流用。失敗時に対話で直せる | tmux を開く必要 | 小 | 無 |
 | E-2 Web の「処理開始」→ systemd timer が旗を見て `claude -p` | tmux 不要 | 実質バッチ。`claude -p` の MCP/権限/ログ/通知の整備。暴走時に止めにくい | 中 | 小〜中 |
-| E-3 Worker にリモート MCP を生やす | ツール型で型安全 | E-1 の CLI と重複。認証実装が増える | 中 | 小 |
+| E-3 Worker にリモート MCP を生やす | ツール型で型安全 | E-1 のローカル MCP と重複。認証実装が増える | 中 | 小 |
 
-**推薦 E-1（+ CLI）。** E-2 は同じ CLI を `claude -p` から呼ぶだけで後付け可。
+**推薦 E-1（+ CLI。CLI は作らず、ローカル MCP `mcp/` にした）。** E-2 は同じ MCP を `claude -p` から使うだけで後付け可。
 
 ### 承認段階（比較）
 
@@ -253,7 +253,7 @@ flowchart LR
 - 申請 → 承認で相互フレンド。片方向フォローは無い。拒否・解除・ブロックができ、ブロック中は申請も表示も不可（相手には「見つからない」と同じ応答）。
 - 探し方: **招待リンク `/f/<friend_code>` のみ**（コードは再発行可、NULL で招待停止）（決定）。表示名検索は作らない。Bluesky のフォロー関係から候補を出すのは後の Phase。
   - コードは 16 文字、文字種 `abcdefghijkmnpqrstuvwxyz23456789`（l・o・0・1 を除く 32 種、80 bit。`src/lib/random.ts` の `randomCode` / `FRIEND_CODE_RE`）。既定は招待停止で、本人が設定 → フレンド（`/settings/friends`）で「招待リンクを作る」を押すまで誰も申請できない。作り直し・停止で古いリンクは即使えなくなり、届いている申請・フレンドはそのまま。
-  - 招待リンク `GET /f/<code>`: 未ログインではコードを DB で引かず、招待者名も出さない固定文（コードの当たり外れも分からない）。コードが無い・退会済み・どちらかがブロック中は同じ 404。応答は `private, no-store`・`noindex`・`Referrer-Policy: no-referrer`。
+  - 招待リンク `GET /f/<code>`: 未ログインではコードを DB で引かず、招待者名も出さない固定文（コードの当たり外れも分からない）。コードが無い・退会済み・どちらかがブロック中は同じ 404。応答は `private, no-store`・`noindex`・`Referrer-Policy: same-origin`（コード入りの URL を外部へ Referer で出さない。同一オリジンへのフォーム POST の `Origin` は `null` にしない）。
   - 申請の上限: 1 人が送れるのは直近 24 時間に 20 件（取り消し・断られた分も数える）、同じ相手へは同じ向きに 7 日に 1 回（状態を問わない）、pending の期限 30 日（書き込みのついでに canceled へ。cron は作らない）、受ける側に有効な pending が 50 件あれば受けない。判定は 1 文の条件付き INSERT（`src/db/friends.ts` の `sendRequest`）。相手からの pending があるときの「申請する」は承認として扱う（同時に申請し合った場合も、後から入る側を承認に回すので両方向の pending は残らない）。画面の判定は「相手から届いている」を「自分が申請中」より先に見る（自分の申請が断られて残っていても、届いた申請をリンクから承認できる）。
   - 断られた申請は、送った側には 30 日のあいだ「申請中」のまま見せる（断ったことを知らせない）。
   - 設定 → フレンド（`/settings/friends`）: 招待リンク、届いた申請（承認・断る・ブロック）、フレンド（表示名の昇順）、送った申請（取り消す）、ブロック中（解除）の順。空の節は見出しごと出さない。届いた申請は自分宛ての pending で 30 日以内、送った申請は自分からの pending / declined で 30 日以内（相手ごとに新しい 1 行。取り消すと同じ相手への有効な行をまとめて canceled）。設定一覧の note は「n 人」、届いた申請があれば「n 人・申請 m 件」。
@@ -311,7 +311,7 @@ flowchart LR
 - 画像: R2 バインディング（非公開バケット）。アップロード・配信とも Worker 経由（認可・サイズ・MIME・EXIF 検査）。
 - デプロイ: `wrangler deploy`。ドメイン `nazo.shino3.net`（決定。既存ゾーン shino3.net 前提）。
 - ローカル: `wrangler dev --ip 127.0.0.1`、ローカル D1。確認は curl。
-- CLI `nazo-admin`（リポジトリ内、bun/node）。トークンは `~/.config/nazo-tracker/agent.env`（0600）。
+- agent の API 呼び出しはローカルの stdio MCP サーバー（`mcp/`、リポジトリ内、Node。Claude Code から使う）。トークンは `~/.config/nazo-tracker/agent.env`（0600）をサーバーが読む。
 
 ### 運用コスト
 
@@ -343,9 +343,9 @@ flowchart LR
 | P2 | マスタ CRUD（オーナー）、作品/団体/会場/回の閲覧 UI | P1 |
 | P3 | attempt / session の CRUD（難易度・物量・ジャンル・ネタバレメモ含む）、マイリスト、本人の一覧・統計ページ、作品一覧/ページの匿名人数（オプトアウト）。進行ログの編集は P7、写真は P9、フレンド n 人は P8 | P2 |
 | P4 | リクエスト投稿・一覧、agent トークン、proposal API、承認 UI（差分・部分承認・却下記憶）、自動反映ルール（既定 OFF・7 日間の取り消し）。済み（#5） | P3 |
-| P5 | `nazo-admin` CLI、`/process-queue`、escape MCP 手順、trailcast インポート | P4 |
+| P5 | ローカル MCP（`mcp/`）、`/process-queue`、escape MCP 手順、trailcast インポート | P4 |
 | P6 | Bluesky（AT Proto OAuth）、複数プロバイダ紐付け、復旧コード | P1 |
-| P7 | 出店（market/edition/booth）、gamemarket.jp 取り込み手順、本人向け統計の拡充（得意傾向）・自分のデータのエクスポート | P3 |
+| P7 | 出店（market/edition/booth）、gamemarket.jp 取り込み手順、本人向け統計の拡充（得意傾向）・自分のデータのエクスポート。マーケット・開催回の管理画面（`/admin/markets`）は済み（#168）、ブース・頒布物の管理画面（開催回のページから）は済み（#175）、閲覧ページ `/markets`・`/markets/:editionId`、作品ページ「頒布・販売」・団体ページ「出店」は済み（#185）、来場の記録（本人だけ。`/markets` の印・開催回のページ・ふりかえり・エクスポート）は済み（#189） | P3 |
 | P8 | フレンド（招待リンク・申請・承認・ブロック）、`asFriendOf` の status 射影、作品ページの「フレンド n 人」 | P3 |
 | P9 | 画像（R2、クライアント縮小、EXIF 検査、spoiler は本人のみ、通報・削除、容量上限） | P3 |
 | P10 | ルーム型一覧（都道府県→店舗→作品）、常設 run、kind / is_permanent の推定→承認フロー | P2, P4 |
@@ -367,10 +367,10 @@ flowchart LR
 - 復旧: 2 プロバイダ紐付けの推奨 + 復旧コード + オーナーの手動付け替え。
 
 **補完パイプライン**
-- 実行はオーナー指示（E-1: Claude Code セッションで `/process-queue` + `nazo-admin` CLI）。定期バッチにしない。
+- 実行はオーナー指示（E-1: Claude Code セッションで `/process-queue` + ローカル MCP（`mcp/`））。定期バッチにしない。
 - Claude の権限は「提案を書く」まで（W-1: REST API + agent トークン）。自動反映の判定はサーバー側。
 - escape.id 由来の新規 work / run は自動反映、7 日間取り消し可。update / merge / link / インポートは常に pending。
-- 自動反映の既定は OFF（`app_setting('auto_apply')`、P5 の CLI が安定してからオーナーが `/admin/proposals` で ON にする。deploy なしで切り替えられる）。
+- 自動反映の既定は OFF（`app_setting('auto_apply')`、P5 のローカル MCP が安定してからオーナーが `/admin/proposals` で ON にする。deploy なしで切り替えられる）。
 - 自動反映で kind / is_permanent の確信度が低い（< 0.9）新規作品は、kind 未設定・常設なしで作品と回を反映し、kind と is_permanent だけ別の承認待ち（follow-up の update 提案）にする。
 - 新しい団体・会場・販売先を含む提案は自動反映しない（表記ゆれを人が見る）。
 - 取り消しは物理削除。あとから記録・別名などが付いていたら FK で失敗させて取り消し不可（作品の統合で直す）。記録の有無は読まない。
@@ -384,7 +384,7 @@ flowchart LR
 - work と run を分け、escape.id URL は run に付く。団体は alias で改名を吸収。
 - ステータスは purchased / in_progress / cleared / failed / dropped。予約済みは持たない。購入専用テーブルは持たず、買った場所・価格も持たない。
 - 成功率 = cleared / (cleared + failed)、来場型（公演・ルーム）のみ。dropped は除外（トグルは廃止）。それ以外の形式は完了数（cleared の件数）で見る。再挑戦は別 attempt 行。
-- 持ち帰り謎の販路は run(channel=sale) + booth_item、作品ページは `v_work_channels`。
+- 持ち帰り謎の販路は run(channel=sale) + booth_item、作品ページの「頒布・販売」は `v_work_channels`（D1 ビューにせずクエリ関数 `workChannels`）。節は頒布物（booth_item）が 1 件以上ある作品にだけ出し、出すときは販売の回と頒布物を 1 つの一覧にする（販売の回だけなら「公演・配信・販売」と重複するため）。
 - ルーム型は work.kind=room + 常設 run（end_on NULL, is_permanent）。一覧は都道府県→店舗→作品。初期データは店舗公式 URL（ユーザー/オーナーが渡す）+ escape.id 掲載分。
 - 記録に難易度・物量（各 1-5）・ジャンル（固定 8 種: ひらめき / 論理 / 物量 / ストーリー / 探索 / 大謎一発 / 協力 / 体験・演出、複数選択）・ネタバレメモ（別列）を持つ。同行者は自由テキスト。
 - trailcast は一方向インポート（T-1）、P5 で実施。統計は trailcast の記録項目・「ふりかえり」構想を参考にする。

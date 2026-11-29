@@ -194,7 +194,14 @@ describe('管理画面のサイドの小見出し', () => {
   })
 
   it('マスタの各ページはマスタ管理が現在地', async () => {
-    for (const path of ['/admin', '/admin/works', '/admin/works/new', '/admin/orgs']) {
+    for (const path of [
+      '/admin',
+      '/admin/works',
+      '/admin/works/new',
+      '/admin/orgs',
+      '/admin/markets',
+      '/admin/markets/new',
+    ]) {
       expect(side(await ownerGet(path))).toContain(subOf('/admin'))
     }
   })

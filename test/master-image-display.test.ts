@@ -243,11 +243,12 @@ describe('表示', () => {
     expect(imgs(await pick('画像あり', off))).toEqual([])
   })
 
-  // main（PR 4 の前）の実測: /works 3、/works/:id 7、/orgs/:id 9（未ログイン）
+  // main（PR 4 の前）の実測: /works 3、/works/:id 7、/orgs/:id 9（未ログイン）。
+  // 出店の節（#185）で /works/:id は workChannels（頒布物）の 1、/orgs/:id は orgBooths の 1 を足した
   it.each([
     ['作品一覧', () => '/works', 3],
-    ['作品詳細', () => `/works/${ids.img}`, 7],
-    ['団体詳細', () => `/orgs/${ids.org}`, 9],
+    ['作品詳細', () => `/works/${ids.img}`, 8],
+    ['団体詳細', () => `/orgs/${ids.org}`, 10],
   ])('%s のクエリ数が増えていない（ON / OFF とも）', async (_, path, calls) => {
     for (const e of [on, off]) {
       const c = countingD1(env.DB)

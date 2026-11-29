@@ -257,6 +257,26 @@ describe('作品の統合', () => {
     )
   })
 
+  it('管理画面で足した頒布物は統合後に B を指し、ブースの編集ページに B の題名が出る', async () => {
+    const a = await insertWork(env, { title: '頒布の統合元' })
+    const b = await insertWork(env, { title: '頒布の統合先' })
+    const booth = await insertBooth()
+    const add = await post(
+      `/admin/booths/${booth}/items`,
+      { title_as_listed: '頒布の統合元（掲載名）', work_id: a },
+      owner.cookie,
+    )
+    expect(add.status).toBe(302)
+    const res = await post(`/admin/works/${a}/merge`, { into: b, confirm: 'yes' }, owner.cookie)
+    expect(res.status).toBe(302)
+    const item = await env.DB.prepare('SELECT work_id FROM booth_item WHERE booth_id = ?')
+      .bind(booth)
+      .first<{ work_id: string }>()
+    expect(item?.work_id).toBe(b)
+    const html = await (await get(`/admin/booths/${booth}`, owner.cookie)).text()
+    expect(html).toContain('頒布の統合元（掲載名） · 作品: 頒布の統合先')
+  })
+
   it('B に同じ title_norm の別名があれば旧題の別名を増やさない。official_url は B にあれば移さない', async () => {
     const a = await insertWork(env, { title: '重複題', officialUrl: 'https://example.com/dup-a' })
     const b = await insertWork(env, { title: '別の題', officialUrl: 'https://example.com/dup-b' })

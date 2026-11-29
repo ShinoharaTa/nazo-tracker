@@ -44,6 +44,8 @@ const HINTS: Record<string, string> = {
   suppressed: '同じ内容の提案は却下済みです（reason）。再提案しないでください。',
   duplicate_escape_id_url:
     '同じ escape.id URL の回が既にあります（run_id / work_id）。create ではなく既存の行を使ってください。',
+  duplicate_venue:
+    '同じ名前の会場が既にあります（venue_id）。検査は名前だけなので、get_row で都道府県・住所を確かめ、同じ会場ならその venue_id を使ってください。別の会場なら作らずに、要約でオーナーに知らせてください。',
   invalid_fields: 'details の項目ごとのエラーを見て値を直してください。',
   unknown_field:
     '項目名は get_schema の proposal_fields（kind × target_table）にあるものだけ使えます。',

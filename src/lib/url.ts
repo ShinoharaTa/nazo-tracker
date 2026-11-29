@@ -1,5 +1,8 @@
 // URL の判定。リクエストの投稿と、agent の出典の検査（docs/sources.md §4）、画像の取得元（src/lib/image-url.ts）で共有する。
 
+// APP_ORIGIN の末尾の / を落とす（https://example.com/ → https://example.com）。OAuth の redirect_uri と CSRF の比較で使う
+export const trimOrigin = (origin: string) => origin.replace(/\/+$/, '')
+
 // X（旧 Twitter）とその短縮 URL は取得元にしない（サブドメインも全部）。host は小文字・末尾ドット除去済みで渡す
 const xHosts = ['x.com', 'twitter.com', 't.co']
 export const isXHost = (host: string) => xHosts.some((h) => host === h || host.endsWith(`.${h}`))

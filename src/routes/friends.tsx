@@ -64,12 +64,13 @@ friends.use('/friends/*', async (c, next) => {
 })
 friends.use('/friends/*', requireUser)
 
-// 招待リンク。加えてリンク（コード入りの URL）を Referer で外へ出さない。未ログインでも付ける
+// 招待リンク。加えてリンク（コード入りの URL）を Referer で外へ出さない。未ログインでも付ける。
+// no-referrer ではなく same-origin にするのは、同一オリジンへのフォーム POST の Origin を null にしないため（#196）
 friends.use('/f/*', async (c, next) => {
   await next()
   c.res.headers.set('Cache-Control', 'private, no-store')
   c.res.headers.set('X-Robots-Tag', 'noindex')
-  c.res.headers.set('Referrer-Policy', 'no-referrer')
+  c.res.headers.set('Referrer-Policy', 'same-origin')
 })
 
 // 申請は要ログイン。GET /f/:code は未ログインでも開ける（そのときコードを DB で引かない）

@@ -349,6 +349,37 @@ describe('POST /settings/delete', () => {
     expect(u?.friend_code).toBeNull()
   })
 
+  it('開催回のページから記録した来場（market_visit）が退会で消え、他人の来場は残る', async () => {
+    const { cookie, userId: me } = await loginAs(env, { subject: 'del-visit-me' })
+    const other = await loginAs(env, { subject: 'del-visit-other' })
+    await run('INSERT INTO market (id, name, name_norm) VALUES (?1, ?1, ?1)', 'del-visit-m')
+    await run(
+      'INSERT INTO market_edition (id, market_id, label) VALUES (?1, ?2, ?1)',
+      'del-visit-me',
+      'del-visit-m',
+    )
+    for (const c of [cookie, other.cookie]) {
+      const res = await app.request(
+        '/markets/del-visit-me/visits',
+        {
+          method: 'POST',
+          headers: {
+            Origin: ORIGIN,
+            Cookie: c,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: new URLSearchParams({ visited_on: '2026-05-16' }).toString(),
+        },
+        env,
+      )
+      expect(res.status).toBe(302)
+    }
+    expect((await ownRows(me)).market_visit).toBe(1)
+    expect((await postDelete(cookie, { confirm: 'yes' })).status).toBe(302)
+    expect((await ownRows(me)).market_visit).toBe(0)
+    expect((await ownRows(other.userId)).market_visit).toBe(1)
+  })
+
   it('退会後の cookie は未ログイン扱い、同じ subject で再ログインすると新しい user', async () => {
     const { cookie, userId } = await loginAs(env, { subject: 'del-relogin' })
     expect((await postDelete(cookie, { confirm: 'yes' })).status).toBe(302)

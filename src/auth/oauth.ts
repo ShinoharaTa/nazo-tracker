@@ -9,6 +9,7 @@ import { oauthState } from '../db/schema'
 import type { AppEnv } from '../env'
 import { randomToken, sha256Base64url } from '../lib/random'
 import { isPast } from '../lib/time'
+import { trimOrigin } from '../lib/url'
 import { loginWithIdentity } from './login'
 import type { OAuthProvider } from './providers/types'
 
@@ -24,7 +25,7 @@ const cookieOptions = (c: Context<AppEnv>): CookieOptions => ({
 
 // redirect_uri は Host ヘッダではなく APP_ORIGIN から組み立てる（末尾の / は落とす）
 const redirectUriOf = (c: Context<AppEnv>, provider: OAuthProvider) =>
-  `${c.env.APP_ORIGIN.replace(/\/+$/, '')}/auth/${provider.name}/callback`
+  `${trimOrigin(c.env.APP_ORIGIN)}/auth/${provider.name}/callback`
 
 // CLIENT_ID と CLIENT_SECRET の両方が入っていれば使える。
 // どちらかが空なら /login のボタンは「準備中」、/auth/<provider> は 503
