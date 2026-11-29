@@ -2,7 +2,7 @@
 // src/**/*.{ts,tsx} で src/db/schema からの import / re-export に禁止語があり、許可リスト外なら exit 1。
 // `import * as` と `export *` は全テーブルを持ち出せるので、許可リスト外なら名前に関係なく違反。
 // ネタバレ部品（src/ui/spoiler.tsx の SpoilerFragment / SpoilerPage / spoilerHeaders）の import と、
-// `as OwnAttempt` / `<OwnAttempt>` のキャスト（src/db/scoped.ts 以外）も違反。
+// `as OwnSpoiler` / `<OwnSpoiler>` のキャスト（src/db/scoped.ts 以外）も違反。
 // エクスポートの型（OwnExportAttempt / OwnExportWish。ネタバレメモを持ち得る）を src/ui/** から import するのも違反。
 // フレンドの射影（vFriendAttempt）は許可リストのファイルでも src/db/scoped.ts 以外は違反。
 // `import * as` / `export *` も許可リストのファイルでは src/db/client.ts 以外は違反（`s.vFriendAttempt` で読めるので）。
@@ -101,12 +101,12 @@ const starRe = /\b(?:import|export)\s+(?:type\s+)?\*\s*(?:as\s+[\w$]+\s+)?from\s
 
 const spoilerPath = join(root, 'src/ui/spoiler')
 
-// ネタバレ本文を描く部品。spoilerResponse（OwnAttempt しか受けない）を通さずに本文を出せるので import 先を絞る
+// ネタバレ本文を描く部品。spoilerResponse（OwnSpoiler しか受けない）を通さずに本文を出せるので import 先を絞る
 const spoilerParts = new Set(['SpoilerFragment', 'SpoilerPage', 'spoilerHeaders'])
 const spoilerAllowed = new Set([
   'src/ui/spoiler.tsx',
   'src/routes/records.tsx',
-  // 部品見本（モックの記録で OwnAttempt を作れない）
+  // 部品見本（モックの記録で OwnSpoiler を作れない）
   'src/routes/gallery.tsx',
 ])
 
@@ -116,8 +116,8 @@ const scopedPath = join(root, 'src/db/scoped')
 const exportTypes = new Set(['OwnExportAttempt', 'OwnExportWish'])
 const isUi = (rel) => rel.startsWith('src/ui/')
 
-// OwnAttempt は own() だけが作る。キャストで作れないようにする
-const ownCastRe = /\bas\s+OwnAttempt\b|<\s*OwnAttempt\s*>/
+// OwnSpoiler は own() だけが作る。キャストで作れないようにする
+const ownCastRe = /\bas\s+OwnSpoiler\b|<\s*OwnSpoiler\s*>/
 
 const resolvesTo = (file, spec, target) =>
   spec.startsWith('.') && resolve(dirname(file), spec).replace(/\.(ts|tsx|js)$/, '') === target
@@ -186,7 +186,7 @@ for (const file of walk(join(root, 'src'))) {
       violations.push(`${rel}: ${hit.join(', ')}（src/lib/export.ts で直列化する）`)
   }
   if (rel !== 'src/db/scoped.ts' && ownCastRe.test(src)) {
-    violations.push(`${rel}: OwnAttempt へのキャスト（own().getAttempt() から得る）`)
+    violations.push(`${rel}: OwnSpoiler へのキャスト（own().getSpoiler() から得る）`)
   }
 }
 

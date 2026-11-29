@@ -489,6 +489,10 @@ describe('ネタバレメモ /records/:id/spoiler/edit', () => {
     expect(res.status).toBe(400)
     expect(res.headers.get('cache-control')).toBe('no-store, private')
     expect(res.headers.get('x-robots-tag')).toBe('noindex')
+    // 再描画は送信値（DB の本文ではない）
+    const h = await res.text()
+    expect(h).toContain(`>${'あ'.repeat(4001)}</textarea>`)
+    expect(h).not.toContain(SPOILER)
     expect((await rowOf(id))?.spoiler_memo).toBe(SPOILER)
   })
 

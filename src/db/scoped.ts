@@ -31,7 +31,7 @@ import {
 
 type AttemptStatus = (typeof attemptStatuses)[number]
 
-// OwnAttempt は own() の中でしか作れない（brand の symbol を export しない）。
+// OwnSpoiler は own() の中でしか作れない（brand の symbol を export しない）。
 // ネタバレ本文を返す spoilerResponse（src/ui/spoiler.tsx）はこの型しか受けない
 declare const ownBrand: unique symbol
 
@@ -99,13 +99,20 @@ export type SessionInput = {
 export const sessionOutcomes = ['keep', 'cleared', 'dropped'] as const
 export type SessionOutcome = (typeof sessionOutcomes)[number]
 
-// 記録 1 件の全部（ネタバレメモ・ジャンル・進行ログ込み）。本人だけが得られる
+// 記録 1 件（ジャンル・進行ログ込み）。ネタバレ本文は持たない（getSpoiler）
 export type OwnAttempt = OwnAttemptRow & {
-  readonly [ownBrand]: true
-  spoilerMemo: string | null
+  hasSpoilerMemo: boolean
   genreIds: string[]
   // played_on DESC, created_at DESC
   sessions: OwnSession[]
+}
+
+// 記録 1 件のネタバレ本文。own().getSpoiler からだけ得る
+export type OwnSpoiler = {
+  readonly [ownBrand]: true
+  attemptId: string
+  workTitle: string
+  spoilerMemo: string | null
 }
 
 export type AttemptListTab = 'all' | 'pending'
@@ -203,6 +210,8 @@ export type OwnRepo = {
   }): Promise<{ items: OwnAttemptRow[]; hasNext: boolean }>
   // 他人の id・無い id は null
   getAttempt(id: string): Promise<OwnAttempt | null>
+  // 他人の id・無い id は null。本文を返すのはこれと exportPart だけ
+  getSpoiler(id: string): Promise<OwnSpoiler | null>
   // 作品ページの「あなたの記録」。attempt_no DESC
   attemptsOfWork(
     workId: string,
@@ -426,14 +435,16 @@ const ownRepo = (db: Db, viewerId: string): OwnRepo => ({
     return { items: rows.slice(0, PAGE_SIZE).map(toAttemptRow), hasNext: rows.length > PAGE_SIZE }
   },
 
-  // spoiler_memo はビューに無いので attempt 表から読む。全て id と user_id の両方で絞る
+  // spoiler_memo はビューに無いので attempt 表から読む（有無だけ）。全て id と user_id の両方で絞る
   async getAttempt(id) {
     const [rows, spoilers, genres, sessions] = await db.batch([
       selectEnriched(db)
         .where(and(eq(v.id, id), eq(v.userId, viewerId)))
         .limit(1),
       db
-        .select({ spoilerMemo: attempt.spoilerMemo })
+        .select({
+          has: sql<number>`(${attempt.spoilerMemo} IS NOT NULL AND ${attempt.spoilerMemo} <> '')`,
+        })
         .from(attempt)
         .where(and(eq(attempt.id, id), eq(attempt.userId, viewerId)))
         .limit(1),
@@ -459,10 +470,29 @@ const ownRepo = (db: Db, viewerId: string): OwnRepo => ({
     if (!rows[0] || !spoilers[0]) return null
     return {
       ...toAttemptRow(rows[0]),
-      spoilerMemo: spoilers[0].spoilerMemo,
+      hasSpoilerMemo: spoilers[0].has === 1,
       genreIds: genres.map((g) => g.genreId),
       sessions,
-    } as OwnAttempt
+    }
+  },
+
+  async getSpoiler(id) {
+    const [rows, spoilers] = await db.batch([
+      selectEnriched(db)
+        .where(and(eq(v.id, id), eq(v.userId, viewerId)))
+        .limit(1),
+      db
+        .select({ spoilerMemo: attempt.spoilerMemo })
+        .from(attempt)
+        .where(and(eq(attempt.id, id), eq(attempt.userId, viewerId)))
+        .limit(1),
+    ])
+    if (!rows[0] || !spoilers[0]) return null
+    return {
+      attemptId: rows[0].id,
+      workTitle: toAttemptRow(rows[0]).work.title,
+      spoilerMemo: spoilers[0].spoilerMemo,
+    } as OwnSpoiler
   },
 
   attemptsOfWork(workId) {

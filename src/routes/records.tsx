@@ -419,19 +419,19 @@ records.post('/:id/sessions/:sid/delete', async (c) => {
 // ネタバレ断片。本人以外・無い id は text の 404（断片なので Layout は不要）
 records.get('/:id/spoiler', async (c) => {
   const id = c.req.param('id')
-  const a = await own(c).getAttempt(id)
-  if (!a) return c.notFound()
-  return spoilerResponse(c, a, {
-    back: `/records/${a.id}`,
+  const s = await own(c).getSpoiler(id)
+  if (!s) return c.notFound()
+  return spoilerResponse(c, s, {
+    back: `/records/${s.attemptId}`,
     tab: 'records',
-    title: `${a.work.title} のネタバレ`,
+    title: `${s.workTitle} のネタバレ`,
   })
 })
 
 // ネタバレメモの編集。本文を textarea に出すので GET も 400 も spoilerHeaders を付ける
 const spoilerEditPage = async (
   c: Context<AppEnv>,
-  a: OwnAttempt,
+  attemptId: string,
   value: string,
   errors?: string[],
 ) => {
@@ -440,16 +440,16 @@ const spoilerEditPage = async (
     <Layout
       title="ネタバレメモを編集"
       tab="records"
-      left={await recordsList(c, { selectedId: a.id })}
-      right={<SpoilerEditForm a={a} value={value} errors={errors} />}
+      left={await recordsList(c, { selectedId: attemptId })}
+      right={<SpoilerEditForm attemptId={attemptId} value={value} errors={errors} />}
     />
   )
 }
 
 records.get('/:id/spoiler/edit', async (c) => {
-  const a = await own(c).getAttempt(c.req.param('id'))
-  if (!a) return notFoundPage(c, '/records')
-  return c.html(await spoilerEditPage(c, a, a.spoilerMemo ?? ''))
+  const s = await own(c).getSpoiler(c.req.param('id'))
+  if (!s) return notFoundPage(c, '/records')
+  return c.html(await spoilerEditPage(c, s.attemptId, s.spoilerMemo ?? ''))
 })
 
 records.post('/:id/spoiler/edit', async (c) => {
@@ -457,7 +457,7 @@ records.post('/:id/spoiler/edit', async (c) => {
   if (!a) return notFoundPage(c, '/records')
   const f = formOf(await c.req.parseBody(), spoilerFields)
   const v = parseSpoiler(f)
-  if (!v.ok) return c.html(await spoilerEditPage(c, a, f.spoiler_memo, v.errors), 400)
+  if (!v.ok) return c.html(await spoilerEditPage(c, a.id, f.spoiler_memo, v.errors), 400)
   if (!(await own(c).updateSpoilerMemo(a.id, v.value))) return notFoundPage(c, '/records')
   return c.redirect(`/records/${a.id}`, 302)
 })
