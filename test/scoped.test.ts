@@ -3,6 +3,8 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { createDb } from '../src/db/client'
 import { scopedTo } from '../src/db/scoped'
 import { loginAs } from './helpers/auth'
+import { insertWork } from './helpers/master'
+import { insertAttempt } from './helpers/records'
 
 const db = createDb(env.DB)
 const now = '2026-11-08T00:00:00.000Z'
@@ -51,6 +53,54 @@ describe('scopedTo().own()', () => {
       .run()
     expect(await scopedTo(db, a).own().linkedProviders()).toEqual(new Set(['dev']))
     expect(await scopedTo(db, b).own().linkedProviders()).toEqual(new Set(['dev', 'google']))
+  })
+
+  it('getAttempt はネタバレ本文を持たず、有無だけ（NULL・空文字は false）', async () => {
+    const workId = await insertWork(env, { title: '本文の有無の謎' })
+    const withMemo = await insertAttempt(env, {
+      userId: a,
+      workId,
+      status: 'cleared',
+      spoilerMemo: '答えは 42',
+    })
+    const nullMemo = await insertAttempt(env, { userId: a, workId, status: 'cleared' })
+    const emptyMemo = await insertAttempt(env, {
+      userId: a,
+      workId,
+      status: 'cleared',
+      spoilerMemo: '',
+    })
+    const own = scopedTo(db, a).own()
+    const got = await own.getAttempt(withMemo)
+    expect(got).not.toBeNull()
+    expect('spoilerMemo' in (got ?? {})).toBe(false)
+    expect(got?.hasSpoilerMemo).toBe(true)
+    expect((await own.getAttempt(nullMemo))?.hasSpoilerMemo).toBe(false)
+    expect((await own.getAttempt(emptyMemo))?.hasSpoilerMemo).toBe(false)
+  })
+
+  it('getSpoiler は本人の本文と attemptId / workTitle。他人の id・無い id は null', async () => {
+    const workId = await insertWork(env, { title: 'ネタバレ取得の謎' })
+    const mine = await insertAttempt(env, {
+      userId: a,
+      workId,
+      status: 'cleared',
+      spoilerMemo: '鍵は時計の裏',
+    })
+    const theirs = await insertAttempt(env, {
+      userId: b,
+      workId,
+      status: 'failed',
+      spoilerMemo: '他人の本文',
+    })
+    const own = scopedTo(db, a).own()
+    expect(await own.getSpoiler(mine)).toEqual({
+      attemptId: mine,
+      workTitle: 'ネタバレ取得の謎',
+      spoilerMemo: '鍵は時計の裏',
+    })
+    expect(await own.getSpoiler(theirs)).toBeNull()
+    expect(await own.getSpoiler('01NOSUCHATTEMPT0000000000')).toBeNull()
   })
 })
 

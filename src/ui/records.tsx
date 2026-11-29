@@ -655,7 +655,7 @@ export const RecordDetail = ({
       <div class="sect">
         <SpoilerCard
           src={`/records/${a.id}/spoiler`}
-          count={{ memo: a.spoilerMemo ? 1 : 0, photos: 0 }}
+          count={{ memo: a.hasSpoilerMemo ? 1 : 0, photos: 0 }}
         />
         <a href={`/records/${a.id}/spoiler/edit`}>ネタバレメモを編集</a>
       </div>
@@ -818,13 +818,13 @@ export const RecordEditForm = (props: {
 
 // ネタバレメモの編集（右ページ）。本文を出すので応答には spoilerHeaders を付ける
 export const SpoilerEditForm = (props: {
-  a: OwnAttempt
+  attemptId: string
   value: string
   errors?: readonly string[]
 }) => (
   <>
-    <TopBar back={`/records/${props.a.id}`} label="ネタバレメモを編集" />
-    <form method="post" action={`/records/${props.a.id}/spoiler/edit`} class="spoil">
+    <TopBar back={`/records/${props.attemptId}`} label="ネタバレメモを編集" />
+    <form method="post" action={`/records/${props.attemptId}/spoiler/edit`} class="spoil">
       <span class="lock">自分だけに表示されます。フレンドにも見えません。</span>
       <FormErrors errors={props.errors ?? []} />
       <Field label="ネタバレメモ" name="spoiler_memo" multiline value={props.value} />
