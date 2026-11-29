@@ -384,7 +384,7 @@ flowchart LR
 - work と run を分け、escape.id URL は run に付く。団体は alias で改名を吸収。
 - ステータスは purchased / in_progress / cleared / failed / dropped。予約済みは持たない。購入専用テーブルは持たず、買った場所・価格も持たない。
 - 成功率 = cleared / (cleared + failed)、来場型（公演・ルーム）のみ。dropped は除外（トグルは廃止）。それ以外の形式は完了数（cleared の件数）で見る。再挑戦は別 attempt 行。
-- 持ち帰り謎の販路は run(channel=sale) + booth_item、作品ページの「頒布・販売」は `v_work_channels`（D1 ビューにせずクエリ関数 `workChannels`）。
+- 持ち帰り謎の販路は run(channel=sale) + booth_item、作品ページの「頒布・販売」は `v_work_channels`（D1 ビューにせずクエリ関数 `workChannels`）。節は頒布物（booth_item）が 1 件以上ある作品にだけ出し、出すときは販売の回と頒布物を 1 つの一覧にする（販売の回だけなら「公演・配信・販売」と重複するため）。
 - ルーム型は work.kind=room + 常設 run（end_on NULL, is_permanent）。一覧は都道府県→店舗→作品。初期データは店舗公式 URL（ユーザー/オーナーが渡す）+ escape.id 掲載分。
 - 記録に難易度・物量（各 1-5）・ジャンル（固定 8 種: ひらめき / 論理 / 物量 / ストーリー / 探索 / 大謎一発 / 協力 / 体験・演出、複数選択）・ネタバレメモ（別列）を持つ。同行者は自由テキスト。
 - trailcast は一方向インポート（T-1）、P5 で実施。統計は trailcast の記録項目・「ふりかえり」構想を参考にする。

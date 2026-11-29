@@ -108,9 +108,6 @@ const WorksList = ({
 }: WorksListProps) => (
   <>
     <TopBar title="作品" />
-    <p style="margin:8px 0 0">
-      <a href="/markets">出店イベント ›</a>
-    </p>
     <form class="search" method="get" action="/works">
       <SearchIcon />
       <input
@@ -136,6 +133,9 @@ const WorksList = ({
         )
       })}
     </nav>
+    <p class="note">
+      <a href="/markets">出店イベント ›</a>
+    </p>
     {kind === 'room' ? <p class="note">都道府県 → 店舗の順で探す機能は準備中です。</p> : null}
     <div class="list">
       {items.length ? (
@@ -258,14 +258,14 @@ ui.get('/works/:id', async (c) => {
   const owner = isOwner(c)
   const user = c.get('user')
   const repo = user ? scopedTo(db, user.id).own() : null
-  const mine = repo
-    ? await Promise.all([repo.isWished(r.found.id), repo.attemptsOfWork(r.found.id)]).then(
-        ([wished, attempts]) => ({ wished, attempts }),
-      )
-    : null
-  const [countMap, channels] = await Promise.all([
+  const [mine, countMap, channels] = await Promise.all([
+    repo
+      ? Promise.all([repo.isWished(r.found.id), repo.attemptsOfWork(r.found.id)]).then(
+          ([wished, attempts]) => ({ wished, attempts }),
+        )
+      : null,
     countsFor(db, [r.found.id]),
-    workChannels(db, r.found.id),
+    workChannels(db, r.found.id, r.found.runs),
   ])
   const counts = countMap.get(r.found.id) ?? { played: 0, wish: 0 }
   // ログイン中は本人の記録を含むので共有キャッシュに載せない
@@ -296,6 +296,13 @@ ui.get('/orgs/:id', async (c) => {
   const r = await getOrg(db, c.req.param('id'))
   if (!r) return c.html(await masterNotFound(c), 404)
   if ('redirect' in r) return c.redirect(`/orgs/${encodeURIComponent(r.redirect)}`, 302)
+  const [counts, booths] = await Promise.all([
+    countsFor(
+      db,
+      r.found.works.map((w) => w.id),
+    ),
+    orgBooths(db, r.found.id),
+  ])
   return c.html(
     <Layout
       title={r.found.name}
@@ -304,13 +311,8 @@ ui.get('/orgs/:id', async (c) => {
       right={
         <OrgDetail
           o={r.found}
-          counts={
-            await countsFor(
-              db,
-              r.found.works.map((w) => w.id),
-            )
-          }
-          booths={await orgBooths(db, r.found.id)}
+          counts={counts}
+          booths={booths}
           editHref={isOwner(c) ? `/admin/orgs/${r.found.id}` : undefined}
           images={masterImagesOn(c.env.MASTER_IMAGES)}
         />
@@ -365,6 +367,10 @@ ui.get('/markets/:editionId', async (c) => {
       />,
       404,
     )
+  }
+  // 範囲外の頁（2 頁目以降でブースが 0 件）は 1 頁目へ
+  if (page > 1 && e.booths.length === 0) {
+    return c.redirect(`/markets/${encodeURIComponent(e.id)}`, 302)
   }
   return c.html(
     <Layout

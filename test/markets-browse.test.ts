@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:workers'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { createDb } from '../src/db/client'
+import { countingD1 } from '../src/db/d1-count'
 import { createToken } from '../src/db/tokens'
 import app from '../src/index'
 import { ulid } from '../src/lib/id'
@@ -151,7 +152,33 @@ beforeAll(async () => {
     organizationId: ids.org,
   })
   await insertBoothItem(env, { boothId: ids.bNm, titleAsListed: '第3回の頒布', workId: ids.work })
+  // 日付の無い開催回の頒布物（compareRuns では終了日なし = 継続中の扱いで、開始日のある継続中の後）
+  ids.nmUndated = await insertEdition(env, { marketId: ids.nm, label: '日付なし回' })
+  ids.bNmUndated = await insertBooth(env, {
+    editionId: ids.nmUndated,
+    nameAsListed: '日付なしの出店',
+  })
+  await insertBoothItem(env, {
+    boothId: ids.bNmUndated,
+    titleAsListed: '日付なしの頒布',
+    workId: ids.work,
+  })
 })
+
+const post = async (path: string, cookie: string, body: Record<string, string>) =>
+  app.request(
+    path,
+    {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        Cookie: cookie,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams(body).toString(),
+    },
+    env,
+  )
 
 describe('/markets', () => {
   it('未ログインで 200。マーケットごとに開催回を新しい順（日付なしは最後）、ブース数つき', async () => {
@@ -179,10 +206,22 @@ describe('/markets', () => {
     }
   })
 
-  it('/works の上部に入口のリンク', async () => {
+  it('/works の形式の chip の下に入口のリンク（.note）', async () => {
     const h = await html('/works')
-    expect(h).toContain('<a href="/markets">出店イベント ›</a>')
-    expect(h.indexOf('/markets')).toBeLessThan(h.indexOf('class="search"'))
+    const link = h.indexOf('<p class="note"><a href="/markets">出店イベント ›</a></p>')
+    expect(link).toBeGreaterThan(h.indexOf('class="chips"'))
+    expect(link).toBeLessThan(h.indexOf('<div class="list">'))
+  })
+
+  // test/master-image-display.test.ts と同じ数え方（未ログイン）
+  it.each([
+    ['/markets', () => '/markets', 1],
+    ['/markets/:editionId', () => `/markets/${ids.gmNew}`, 3],
+  ])('%s のクエリ数', async (_, path, calls) => {
+    const c = countingD1(env.DB)
+    const res = await app.request(path(), {}, { ...env, DB: c.db })
+    expect(res.status).toBe(200)
+    expect(c.n.calls).toBe(calls)
   })
 })
 
@@ -245,25 +284,25 @@ describe('/markets/:editionId', () => {
       nameAsListed: '統合前ブース',
       organizationId: ids.orgA,
     })
-    const res = await app.request(
-      `/admin/orgs/${ids.orgA}/merge`,
-      {
-        method: 'POST',
-        headers: {
-          Origin: ORIGIN,
-          Cookie: owner.cookie,
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: new URLSearchParams({ into: ids.orgB, confirm: 'yes' }).toString(),
-      },
-      env,
-    )
+    const res = await post(`/admin/orgs/${ids.orgA}/merge`, owner.cookie, {
+      into: ids.orgB,
+      confirm: 'yes',
+    })
     expect(res.status).toBe(302)
     const h = await html(`/markets/${ed}`)
     expect(h).toContain(`<a href="/orgs/${ids.orgB}">統合前ブース</a>`)
   })
 
-  it('100 件ずつ。2 頁目に残り、範囲外の頁は空', async () => {
+  it('統合済みの会場へのリンクは統合先', async () => {
+    const into = await insertVenue(env, { name: '統合先の会場' })
+    const merged = await insertVenue(env, { name: '統合済みの会場', mergedIntoId: into })
+    const ed = await insertEdition(env, { marketId: ids.nm, label: '会場統合回', venueId: merged })
+    const h = await html(`/markets/${ed}`)
+    expect(h).toContain(`href="/venues/${into}"`)
+    expect(h).not.toContain(merged)
+  })
+
+  it('100 件ずつ。2 頁目に残り、範囲外の頁は 1 頁目へ 302', async () => {
     const ed = await insertEdition(env, { marketId: ids.nm, label: 'ページ送り回' })
     const stmts = Array.from({ length: 101 }, (_, i) =>
       env.DB.prepare(
@@ -287,27 +326,45 @@ describe('/markets/:editionId', () => {
     expect(p2).toContain('頁ブース100')
     expect(p2).toContain('前の 100 件')
     expect(p2).not.toContain('次の 100 件')
-    const p3 = await get(`/markets/${ed}?page=3`)
-    expect(p3.status).toBe(200)
-    expect(await p3.text()).toContain('ブースはまだ登録されていません。')
+    for (const page of ['3', '99']) {
+      const res = await get(`/markets/${ed}?page=${page}`)
+      expect(res.status).toBe(302)
+      expect(res.headers.get('location')).toBe(`/markets/${ed}`)
+    }
+  })
+
+  it('ブースの無い開催回は 1 頁目に「ブースはまだ登録されていません。」、2 頁目以降は 1 頁目へ', async () => {
+    expect(await html(`/markets/${ids.nmUndated}?page=1`)).not.toContain('ブースはまだ')
+    const ed = await insertEdition(env, { marketId: ids.nm, label: 'ブースなし回' })
+    expect(await html(`/markets/${ed}`)).toContain('ブースはまだ登録されていません。')
+    const res = await get(`/markets/${ed}?page=2`)
+    expect(res.status).toBe(302)
+    expect(res.headers.get('location')).toBe(`/markets/${ed}`)
   })
 })
 
 describe('作品ページの「頒布・販売」', () => {
-  it('販売の回と頒布物を 1 つの一覧に日付の新しい順', async () => {
+  it('販売の回と頒布物を 1 つの一覧に「公演・配信・販売」と同じ並び（終了日なし = 継続中が先、次に終了日の新しい順）', async () => {
     const sect = section(await html(`/works/${ids.work}`), '頒布・販売') ?? ''
     expect(sect).not.toBe('')
     const order = [
-      'href="https://shop.example/"', // 2026-06-01
-      `href="/markets/${ids.gmNew}"`, // 2026-05-16
-      `href="/markets/${ids.nmEd}"`, // 2026-03-01
-      `href="/markets/${ids.gmOld}"`, // 2025-11-15
-      '変なURLの店', // 2024-12-01
+      'href="https://shop.example/"', // 終了日なし・開始 2026-06-01
+      `href="/markets/${ids.nmEd}"`, // 終了日なし・開始 2026-03-01
+      `href="/markets/${ids.nmUndated}"`, // 終了日なし・開始日なし
+      `href="/markets/${ids.gmNew}"`, // 終了 2026-05-17
+      `href="/markets/${ids.gmOld}"`, // 終了 2025-11-16
+      '変なURLの店', // 終了 2025-01-31
     ].map((s) => sect.indexOf(s))
     expect(order.every((i) => i >= 0)).toBe(true)
     expect(order).toEqual([...order].sort((a, b) => a - b))
-    expect(sect).toContain('ゲームマーケット 2025秋</a> · 出店する団体（秋） C-03')
+  })
+
+  it('表記: 頒布物は「マーケット名 開催回の名前 · 番号」（番号なしは区切りごと出さない）、販売の回は RunPlace · 期間', async () => {
+    const sect = section(await html(`/works/${ids.work}`), '頒布・販売') ?? ''
+    expect(sect).toContain('ゲームマーケット 2025秋</a> · C-03</li>')
+    expect(sect).toContain('ナゾトキマーケット 日付なし回</a></li>')
     expect(sect).toContain('<span>変なURLの店</span> · 2024-12-01〜2025-01-31')
+    expect(sect).toContain('オンライン通販</a> · 2026-06-01〜')
     expect(sect).not.toContain('ftp://')
   })
 
@@ -315,6 +372,32 @@ describe('作品ページの「頒布・販売」', () => {
     const w = await insertWork(env, { title: '販路なしの謎' })
     await insertRun(env, { workId: w, channel: 'online' })
     expect(await html(`/works/${w}`)).not.toContain('<h2>頒布・販売</h2>')
+  })
+
+  it('販売の回だけ（頒布物なし）なら節を出さない（「公演・配信・販売」と重複するため）', async () => {
+    const w = await insertWork(env, { title: '販売だけの謎' })
+    await insertRun(env, { workId: w, channel: 'sale', shopId: ids.shop, startOn: '2026-01-01' })
+    const h = await html(`/works/${w}`)
+    expect(h).toContain('<h2>公演・配信・販売</h2>')
+    expect(h).not.toContain('<h2>頒布・販売</h2>')
+  })
+
+  it('管理画面で作品を統合すると、統合先の作品ページの「頒布・販売」に出る', async () => {
+    const owner = await loginAs(env, { subject: 'mb-owner-work', owner: true })
+    const a = await insertWork(env, { title: '頒布の統合元の謎' })
+    const b = await insertWork(env, { title: '頒布の統合先の謎' })
+    const bo = await insertBooth(env, {
+      editionId: ids.gmOld,
+      nameAsListed: '作品統合のブース',
+      boothNo: 'W-01',
+    })
+    await insertBoothItem(env, { boothId: bo, titleAsListed: '統合元の頒布', workId: a })
+    expect(await html(`/works/${b}`)).not.toContain('<h2>頒布・販売</h2>')
+    const res = await post(`/admin/works/${a}/merge`, owner.cookie, { into: b, confirm: 'yes' })
+    expect(res.status).toBe(302)
+    expect(section(await html(`/works/${b}`), '頒布・販売')).toContain(
+      `ゲームマーケット 2025秋</a> · W-01`,
+    )
   })
 
   it('頒布物だけでも節を出す', async () => {
@@ -384,7 +467,7 @@ describe('リンクをたどる（描画された href を GET して 200）', (
   it('作品ページ → 開催回、団体ページ → 開催回', async () => {
     const w = section(await ok(`/works/${ids.work}`), '頒布・販売') ?? ''
     const fromWork = hrefsTo(w, '/markets/')
-    expect(fromWork.length).toBe(3)
+    expect(fromWork.length).toBe(4)
     for (const u of fromWork) await ok(u)
     const o = section(await ok(`/orgs/${ids.org}`), '出店') ?? ''
     const fromOrg = hrefsTo(o, '/markets/')

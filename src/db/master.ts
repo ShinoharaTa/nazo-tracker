@@ -1116,54 +1116,50 @@ export type EditionDetailData = {
 }
 
 // /markets/:editionId。ブースは boothOrder で EDITION_BOOTHS_PAGE 件ずつ（LIMIT +1 で次頁の有無を見る。COUNT はしない）。
-// 頒布物は追加順。無い id は null
+// 開催回・ブース・頒布物（その頁のブースの分、追加順）の 3 文を並行に。無い id は null
 export const getEditionDetail = async (
   db: Db,
   id: string,
   page = 1,
 ): Promise<EditionDetailData | null> => {
-  const e = await db
-    .select({
-      id: marketEdition.id,
-      label: marketEdition.label,
-      startOn: marketEdition.startOn,
-      endOn: marketEdition.endOn,
-      escapeIdUrl: marketEdition.escapeIdUrl,
-      sourceUrl: marketEdition.sourceUrl,
-      marketId: market.id,
-      marketName: market.name,
-      siteUrl: market.siteUrl,
-      venueId: linkId(venue.id, venue.mergedIntoId),
-      venueName: venue.name,
-      venuePrefecture: venue.prefecture,
-    })
-    .from(marketEdition)
-    .innerJoin(market, eq(market.id, marketEdition.marketId))
-    .leftJoin(venue, eq(venue.id, marketEdition.venueId))
-    .where(eq(marketEdition.id, id))
-    .get()
-  if (!e) return null
-  const rows = await db
-    .select({
-      id: booth.id,
-      nameAsListed: booth.nameAsListed,
-      boothNo: booth.boothNo,
-      days: booth.days,
-      detailUrl: booth.detailUrl,
-      orgId: linkId(organization.id, organization.mergedIntoId),
-    })
-    .from(booth)
-    .leftJoin(organization, eq(organization.id, booth.organizationId))
-    .where(eq(booth.marketEditionId, e.id))
-    .orderBy(...boothOrder)
-    .limit(EDITION_BOOTHS_PAGE + 1)
-    .offset((page - 1) * EDITION_BOOTHS_PAGE)
-  const hasNext = rows.length > EDITION_BOOTHS_PAGE
-  const pageRows = rows.slice(0, EDITION_BOOTHS_PAGE)
-  const items = new Map<string, MarketBooth['items']>()
-  const boothIds = pageRows.map((b) => b.id)
-  for (let i = 0; i < boothIds.length; i += IN_CHUNK) {
-    const chunk = await db
+  const offset = (page - 1) * EDITION_BOOTHS_PAGE
+  const [e, rows, itemRows] = await Promise.all([
+    db
+      .select({
+        id: marketEdition.id,
+        label: marketEdition.label,
+        startOn: marketEdition.startOn,
+        endOn: marketEdition.endOn,
+        escapeIdUrl: marketEdition.escapeIdUrl,
+        sourceUrl: marketEdition.sourceUrl,
+        marketId: market.id,
+        marketName: market.name,
+        siteUrl: market.siteUrl,
+        venueId: linkId(venue.id, venue.mergedIntoId),
+        venueName: venue.name,
+        venuePrefecture: venue.prefecture,
+      })
+      .from(marketEdition)
+      .innerJoin(market, eq(market.id, marketEdition.marketId))
+      .leftJoin(venue, eq(venue.id, marketEdition.venueId))
+      .where(eq(marketEdition.id, id))
+      .get(),
+    db
+      .select({
+        id: booth.id,
+        nameAsListed: booth.nameAsListed,
+        boothNo: booth.boothNo,
+        days: booth.days,
+        detailUrl: booth.detailUrl,
+        orgId: linkId(organization.id, organization.mergedIntoId),
+      })
+      .from(booth)
+      .leftJoin(organization, eq(organization.id, booth.organizationId))
+      .where(eq(booth.marketEditionId, id))
+      .orderBy(...boothOrder)
+      .limit(EDITION_BOOTHS_PAGE + 1)
+      .offset(offset),
+    db
       .select({
         id: boothItem.id,
         boothId: boothItem.boothId,
@@ -1173,13 +1169,27 @@ export const getEditionDetail = async (
       })
       .from(boothItem)
       .leftJoin(work, eq(work.id, boothItem.workId))
-      .where(inArray(boothItem.boothId, boothIds.slice(i, i + IN_CHUNK)))
-      .orderBy(boothItem.id)
-    for (const { boothId, ...it } of chunk) {
-      const list = items.get(boothId) ?? []
-      list.push(it)
-      items.set(boothId, list)
-    }
+      .where(
+        inArray(
+          boothItem.boothId,
+          db
+            .select({ id: booth.id })
+            .from(booth)
+            .where(eq(booth.marketEditionId, id))
+            .orderBy(...boothOrder)
+            .limit(EDITION_BOOTHS_PAGE)
+            .offset(offset),
+        ),
+      )
+      .orderBy(boothItem.id),
+  ])
+  if (!e) return null
+  const hasNext = rows.length > EDITION_BOOTHS_PAGE
+  const items = new Map<string, MarketBooth['items']>()
+  for (const { boothId, ...it } of itemRows) {
+    const list = items.get(boothId) ?? []
+    list.push(it)
+    items.set(boothId, list)
   }
   return {
     id: e.id,
@@ -1193,89 +1203,52 @@ export const getEditionDetail = async (
       e.venueId && e.venueName
         ? { id: e.venueId, name: e.venueName, prefecture: e.venuePrefecture }
         : null,
-    booths: pageRows.map((b) => ({ ...b, items: items.get(b.id) ?? [] })),
+    booths: rows.slice(0, EDITION_BOOTHS_PAGE).map((b) => ({ ...b, items: items.get(b.id) ?? [] })),
     hasNext,
   }
 }
 
 export type EditionRef = { id: string; label: string; marketName: string }
 
-// 作品ページの「頒布・販売」の 1 行。sale は run(channel=sale)、booth は booth_item（日付は開催回の期間）
+// 作品ページの「頒布・販売」の 1 行。sale は販売の回（RunRow そのまま）、booth は booth_item（期間は開催回の期間）
 export type WorkChannel =
-  | {
-      kind: 'sale'
-      id: string
-      startOn: string | null
-      endOn: string | null
-      isPermanent: number
-      shop: { name: string; url: string | null } | null
-    }
+  | ({ kind: 'sale' } & RunRow)
   | {
       kind: 'booth'
       id: string
       startOn: string | null
       endOn: string | null
       edition: EditionRef
-      boothName: string
       boothNo: string | null
     }
 
-// 日付（start_on、無ければ end_on）の新しい順。日付の無い行は最後、同じなら id の新しい順
-const compareChannels = (a: WorkChannel, b: WorkChannel): number => {
-  const x = a.startOn ?? a.endOn
-  const y = b.startOn ?? b.endOn
-  if (x !== y) {
-    if (x === null) return 1
-    if (y === null) return -1
-    return x < y ? 1 : -1
-  }
-  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0
-}
-
 // 作品の販路（data-model.md の v_work_channels。D1 ビューにはせずクエリ関数にした）。
-// work ⋈ run(sale) ⋈ shop と work ⋈ booth_item ⋈ booth ⋈ market_edition を 1 つの一覧に compareChannels の順で
-export const workChannels = async (db: Db, workId: string): Promise<WorkChannel[]> => {
-  const [sales, items] = await Promise.all([
-    db
-      .select({
-        id: run.id,
-        startOn: run.startOn,
-        endOn: run.endOn,
-        isPermanent: run.isPermanent,
-        shopName: shop.name,
-        shopUrl: shop.url,
-      })
-      .from(run)
-      .leftJoin(shop, eq(shop.id, run.shopId))
-      .where(and(eq(run.workId, workId), eq(run.channel, 'sale'))),
-    db
-      .select({
-        id: boothItem.id,
-        startOn: marketEdition.startOn,
-        endOn: marketEdition.endOn,
-        editionId: marketEdition.id,
-        editionLabel: marketEdition.label,
-        marketName: market.name,
-        boothName: booth.nameAsListed,
-        boothNo: booth.boothNo,
-      })
-      .from(boothItem)
-      .innerJoin(booth, eq(booth.id, boothItem.boothId))
-      .innerJoin(marketEdition, eq(marketEdition.id, booth.marketEditionId))
-      .innerJoin(market, eq(market.id, marketEdition.marketId))
-      .where(eq(boothItem.workId, workId)),
-  ])
+// 販売の回は getWork の runs（shop を JOIN 済み）から渡してもらい、ここで引くのは頒布物（booth_item ⋈ booth ⋈ market_edition）の 1 文だけ。
+// 頒布物が 1 件も無ければ空（販売の回だけなら「公演・配信・販売」と同じ行の重複になるので節を出さない）。
+// 並びは「公演・配信・販売」と同じ compareRuns（終了日なし = 継続中が先、次に end_on の新しい順）
+export const workChannels = async (
+  db: Db,
+  workId: string,
+  runs: readonly RunRow[],
+): Promise<WorkChannel[]> => {
+  const items = await db
+    .select({
+      id: boothItem.id,
+      startOn: marketEdition.startOn,
+      endOn: marketEdition.endOn,
+      editionId: marketEdition.id,
+      editionLabel: marketEdition.label,
+      marketName: market.name,
+      boothNo: booth.boothNo,
+    })
+    .from(boothItem)
+    .innerJoin(booth, eq(booth.id, boothItem.boothId))
+    .innerJoin(marketEdition, eq(marketEdition.id, booth.marketEditionId))
+    .innerJoin(market, eq(market.id, marketEdition.marketId))
+    .where(eq(boothItem.workId, workId))
+  if (items.length === 0) return []
   const out: WorkChannel[] = [
-    ...sales.map(
-      (s): WorkChannel => ({
-        kind: 'sale',
-        id: s.id,
-        startOn: s.startOn,
-        endOn: s.endOn,
-        isPermanent: s.isPermanent,
-        shop: s.shopName ? { name: s.shopName, url: s.shopUrl } : null,
-      }),
-    ),
+    ...runs.filter((r) => r.channel === 'sale').map((r): WorkChannel => ({ ...r, kind: 'sale' })),
     ...items.map(
       (i): WorkChannel => ({
         kind: 'booth',
@@ -1283,12 +1256,11 @@ export const workChannels = async (db: Db, workId: string): Promise<WorkChannel[
         startOn: i.startOn,
         endOn: i.endOn,
         edition: { id: i.editionId, label: i.editionLabel, marketName: i.marketName },
-        boothName: i.boothName,
         boothNo: i.boothNo,
       }),
     ),
   ]
-  return out.sort(compareChannels)
+  return out.sort(compareRuns)
 }
 
 // 団体ページの「出店」の件数の上限
