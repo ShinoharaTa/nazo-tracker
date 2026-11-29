@@ -671,7 +671,7 @@ export const BoothForm = ({
 
 type WorkOption = { id: string; title: string; orgName: string | null }
 
-// ブースの頒布物一覧（削除ボタン付き）と追加フォーム。別名の節と同じ形
+// ブースの頒布物一覧（削除ボタン付き）と追加フォーム。別名の節と同じ形。追加・削除の後は #items に戻る
 export const BoothItemsSection = (props: {
   boothId: string
   items: readonly AdminBoothItemRow[]
@@ -679,7 +679,7 @@ export const BoothItemsSection = (props: {
   values: Form
   errors?: readonly string[]
 }) => (
-  <div class="sect">
+  <div class="sect" id="items">
     <h2>頒布物</h2>
     {props.items.length ? (
       <div class="list">

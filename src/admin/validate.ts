@@ -449,7 +449,7 @@ export const validateBoothItem = async (db: Db, f: Form) => {
   const errors: string[] = []
   const titleAsListed = field(errors, '頒布物の名前', f.title_as_listed, str(NAME_MAX), true)
   const workId = await refId(errors, '作品', f.work_id, (id) => isLiveWork(db, id))
-  const priceYen = field(errors, '価格', f.price_yen, int(0, BOOTH_PRICE_MAX))
+  const priceYen = field(errors, '価格（円）', f.price_yen, int(0, BOOTH_PRICE_MAX))
   return done<BoothItemInput>(errors, { titleAsListed: titleAsListed ?? '', workId, priceYen })
 }
 

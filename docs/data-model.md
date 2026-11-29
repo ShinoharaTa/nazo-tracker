@@ -146,7 +146,9 @@ escape.id は謎解きの「枠（チケット）」を売る場で、作品の�
 - ブース・頒布物のオーナー入力（ブース一覧は開催回の編集ページ `/admin/editions/:id`。`/admin/editions/:id/booths/new`・`/admin/booths/:id`・`/admin/booths/:id/items`・`/admin/booth-items/:id/delete`・`/admin/booths/:id/delete`、検証は `validateBooth` / `validateBoothItem`、書き込みは change_log に create / update / delete）:
   - booth: `name_as_listed`（画面の項目名は「出展者名」）必須 200 字、`organization_id` は未統合の団体か空、`booth_no`（ブース番号）・`days`（出展日。「土」「両日」などの自由記述）は 40 字、`detail_url`（詳細ページの URL）は http(s) で、同じ開催回の中で重複不可（別の開催回なら可、空は何件でも可）。`market_edition_id` は URL から取りフォームでは受け取らない。検証の後に入った detail_url の重複（書き込みの UNIQUE 違反）も同じエラー文で 400
   - booth_item: `title_as_listed`（頒布物の名前）必須 200 字、`work_id` は未統合の作品か空、`price_yen` は 0〜1,000,000 の整数か空。追加と削除だけ（編集は無い）
-  - ブースの削除は確認ページ（`GET /admin/booths/:id/delete`、「確認しました」のチェック）から。頒布物ごと 1 batch で物理削除し、頒布物ごととブースに change_log の `delete`（ユーザーの行からは参照されないので消せる）
+  - ブースの削除は確認ページ（`GET /admin/booths/:id/delete`、「確認しました」のチェック）から。頒布物ごと 1 batch で物理削除し、頒布物ごととブースに change_log の `delete`（ユーザーの行からは参照されないので消せる）。頒布物の DELETE は親 id の 1 文なので、確認ページを読んだ後に足された頒布物も消えるが、その頒布物の `delete` のログは残らない
+  - 消えたブースへの頒布物の追加（外部キー違反）は 404
+  - ブースの並び（開催回のページ）: `booth_no` の文字列の昇順（NULL は最後）、同じなら `name_as_listed` の昇順（`src/db/master.ts` の `boothOrder`）。文字列順なので A-2 と A-10 はゼロ埋め（A-02）で揃える
 
 ## 3. ユーザー領域（本人。フレンドには status 射影のみ）
 

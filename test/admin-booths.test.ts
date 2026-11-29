@@ -248,13 +248,14 @@ describe('ブース', () => {
     expect(html).toContain(`href="/admin/editions/${e}/booths/new"`)
   })
 
-  it('開催回の編集ページのブースはブース番号の昇順、同じなら出展者名の昇順', async () => {
+  it('開催回の編集ページのブースはブース番号の昇順、同じなら出展者名の昇順、番号なしは最後', async () => {
     const e = await insertEdition(env, { marketId, label: '並びの回' })
+    const none = await insertBooth(env, { editionId: e, nameAsListed: 'ああ（番号なし）' })
     const b2 = await insertBooth(env, { editionId: e, nameAsListed: 'い', boothNo: 'B-02' })
     const b1 = await insertBooth(env, { editionId: e, nameAsListed: 'う', boothNo: 'A-01' })
     const b0 = await insertBooth(env, { editionId: e, nameAsListed: 'あ', boothNo: 'A-01' })
     const html = await (await get(`/admin/editions/${e}`, owner.cookie)).text()
-    const pos = [b0, b1, b2].map((id) => html.indexOf(`/admin/booths/${id}"`))
+    const pos = [b0, b1, b2, none].map((id) => html.indexOf(`/admin/booths/${id}"`))
     expect(pos.every((p) => p > 0)).toBe(true)
     expect([...pos].sort((a, b) => a - b)).toEqual(pos)
   })
@@ -463,7 +464,7 @@ describe('頒布物', () => {
       owner.cookie,
     )
     expect(res.status).toBe(302)
-    expect(res.headers.get('location')).toBe(`/admin/booths/${booth}`)
+    expect(res.headers.get('location')).toBe(`/admin/booths/${booth}#items`)
     const row = await env.DB.prepare(
       'SELECT * FROM booth_item WHERE booth_id = ? AND title_as_listed = ?',
     )
@@ -501,10 +502,10 @@ describe('頒布物', () => {
       expect(row?.price_yen).toBe(expected)
     }
     for (const [price, message] of [
-      ['-1', '価格は 0〜1000000 にしてください。'],
-      ['1000001', '価格は 0〜1000000 にしてください。'],
-      ['1.5', '価格は整数で入力してください。'],
-      ['abc', '価格は整数で入力してください。'],
+      ['-1', '価格（円）は 0〜1000000 にしてください。'],
+      ['1000001', '価格（円）は 0〜1000000 にしてください。'],
+      ['1.5', '価格（円）は整数で入力してください。'],
+      ['abc', '価格（円）は整数で入力してください。'],
     ]) {
       const res = await post(
         `/admin/booths/${booth}/items`,
@@ -553,7 +554,7 @@ describe('頒布物', () => {
     const item = await insertBoothItem(env, { boothId: booth, titleAsListed: '消す頒布物' })
     const res = await post(`/admin/booth-items/${item}/delete`, {}, owner.cookie)
     expect(res.status).toBe(302)
-    expect(res.headers.get('location')).toBe(`/admin/booths/${booth}`)
+    expect(res.headers.get('location')).toBe(`/admin/booths/${booth}#items`)
     expect(await count('booth_item', 'id = ?', item)).toBe(0)
     const logs = await logsOf(item)
     expect(logs).toHaveLength(1)
@@ -616,5 +617,126 @@ describe('ブースの削除', () => {
       owner.cookie,
     )
     expect(again.status).toBe(302)
+  })
+})
+
+describe('ブースが消えた後の頒布物の追加', () => {
+  it('確かめた後にブースが消えて外部キー違反になったら 404 で書かない', async () => {
+    const booth = await insertBooth(env, { editionId, nameAsListed: '消えるブース' })
+    // 頒布物の INSERT の直前にブースを消して競合を再現する（batch ごと巻き戻る）
+    await env.DB.prepare(
+      `CREATE TRIGGER race_booth_item BEFORE INSERT ON booth_item WHEN NEW.booth_id = '${booth}'
+       BEGIN DELETE FROM booth WHERE id = NEW.booth_id; END`,
+    ).run()
+    try {
+      const res = await post(
+        `/admin/booths/${booth}/items`,
+        { title_as_listed: '行き場の無い頒布物' },
+        owner.cookie,
+      )
+      expect(res.status).toBe(404)
+    } finally {
+      await env.DB.prepare('DROP TRIGGER race_booth_item').run()
+    }
+    expect(await count('booth_item', 'title_as_listed = ?', '行き場の無い頒布物')).toBe(0)
+  })
+})
+
+// 描画されたフォームの送信先に POST する（ルートの文字列を直接書かず、画面から送れることを確かめる）
+describe('フォームの送信先', () => {
+  // ページの POST フォーム（送信先と中身）
+  const formsOf = (html: string) =>
+    [...html.matchAll(/<form method="post" action="([^"]+)"[^>]*>([\s\S]*?)<\/form>/g)].map(
+      (m) => ({ action: m[1], body: m[2] }),
+    )
+
+  // name の入力を持つ POST フォームがちょうど 1 つ。その action
+  const actionWith = (html: string, name: string): string => {
+    const found = formsOf(html).filter((f) => f.body.includes(`name="${name}"`))
+    expect(found).toHaveLength(1)
+    return found[0].action
+  }
+
+  const pageOf = async (path: string) => {
+    const res = await get(path, owner.cookie)
+    expect(res.status).toBe(200)
+    return res.text()
+  }
+
+  it('ブースの作成フォームから作れる（最初の表示・検証エラー後の再表示の両方）', async () => {
+    const e = await insertEdition(env, { marketId, label: '送信先ブースの回' })
+    // 開催回の編集ページの「＋ ブースを追加」から作成フォームを開く
+    const link = /href="([^"]*\/booths\/new)"/.exec(await pageOf(`/admin/editions/${e}`))
+    expect(link?.[1]).toBe(`/admin/editions/${e}/booths/new`)
+    const action = actionWith(await pageOf(link?.[1] ?? ''), 'name_as_listed')
+    const first = await post(action, { name_as_listed: '送信先ブース 1' }, owner.cookie)
+    expect(first.status).toBe(302)
+    expect(
+      await count('booth', 'market_edition_id = ? AND name_as_listed = ?', e, '送信先ブース 1'),
+    ).toBe(1)
+
+    const invalid = await post(action, { name_as_listed: '' }, owner.cookie)
+    expect(invalid.status).toBe(400)
+    const retry = actionWith(await invalid.text(), 'name_as_listed')
+    const second = await post(retry, { name_as_listed: '送信先ブース 2' }, owner.cookie)
+    expect(second.status).toBe(302)
+    expect(
+      await count('booth', 'market_edition_id = ? AND name_as_listed = ?', e, '送信先ブース 2'),
+    ).toBe(1)
+  })
+
+  it('ブースの編集フォームから更新できる', async () => {
+    const id = await insertBooth(env, { editionId, nameAsListed: '送信先の更新ブース' })
+    await insertBoothItem(env, { boothId: id, titleAsListed: '送信先の既存頒布物' })
+    const action = actionWith(await pageOf(`/admin/booths/${id}`), 'name_as_listed')
+    const res = await post(action, { name_as_listed: '送信先の更新ブース（改）' }, owner.cookie)
+    expect(res.status).toBe(302)
+    expect(res.headers.get('location')).toBe(`/admin/booths/${id}?saved=1`)
+    expect(
+      await count('booth', 'id = ? AND name_as_listed = ?', id, '送信先の更新ブース（改）'),
+    ).toBe(1)
+  })
+
+  it('ブースの編集を 400 で再表示したあとのフォームから更新できる', async () => {
+    const id = await insertBooth(env, { editionId, nameAsListed: '送信先の再送ブース' })
+    const action = actionWith(await pageOf(`/admin/booths/${id}`), 'name_as_listed')
+    const invalid = await post(action, { name_as_listed: '' }, owner.cookie)
+    expect(invalid.status).toBe(400)
+    const retry = actionWith(await invalid.text(), 'name_as_listed')
+    const res = await post(retry, { name_as_listed: '送信先の再送ブース（改）' }, owner.cookie)
+    expect(res.status).toBe(302)
+    expect(
+      await count('booth', 'id = ? AND name_as_listed = ?', id, '送信先の再送ブース（改）'),
+    ).toBe(1)
+  })
+
+  it('頒布物の追加フォームから足せて、その削除ボタンから消せる', async () => {
+    const id = await insertBooth(env, { editionId, nameAsListed: '送信先の頒布物ブース' })
+    const action = actionWith(await pageOf(`/admin/booths/${id}`), 'title_as_listed')
+    const res = await post(action, { title_as_listed: '送信先の頒布物' }, owner.cookie)
+    expect(res.status).toBe(302)
+    expect(res.headers.get('location')).toBe(`/admin/booths/${id}#items`)
+    expect(
+      await count('booth_item', 'booth_id = ? AND title_as_listed = ?', id, '送信先の頒布物'),
+    ).toBe(1)
+    const del = formsOf(await pageOf(`/admin/booths/${id}`)).filter((f) =>
+      f.action.includes('/booth-items/'),
+    )
+    expect(del).toHaveLength(1)
+    const res2 = await post(del[0].action, {}, owner.cookie)
+    expect(res2.status).toBe(302)
+    expect(res2.headers.get('location')).toBe(`/admin/booths/${id}#items`)
+    expect(await count('booth_item', 'booth_id = ?', id)).toBe(0)
+  })
+
+  it('ブースの削除の確認フォームから消せる', async () => {
+    const id = await insertBooth(env, { editionId, nameAsListed: '送信先の削除ブース' })
+    // 編集ページの「削除へ進む」から確認ページを開く
+    const link = /href="([^"]*\/delete)"/.exec(await pageOf(`/admin/booths/${id}`))
+    expect(link?.[1]).toBe(`/admin/booths/${id}/delete`)
+    const action = actionWith(await pageOf(link?.[1] ?? ''), 'confirm')
+    const res = await post(action, { confirm: 'yes' }, owner.cookie)
+    expect(res.status).toBe(302)
+    expect(await count('booth', 'id = ?', id)).toBe(0)
   })
 })

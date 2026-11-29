@@ -693,7 +693,8 @@ export const deleteBoothItem = async (
 }
 
 // ブースを頒布物ごと物理削除する（1 batch。ユーザーの行からは参照されない）。
-// 頒布物を先に消す（FK）。change_log は頒布物ごとの delete とブースの delete
+// 頒布物は親 id の 1 文で先に消す（FK。読んだ後に足された頒布物も消える）。
+// change_log は読めた頒布物ごとの delete とブースの delete（読んだ後に足された頒布物のログは残らない）
 export const deleteBoothStmts = (
   db: Db,
   before: BoothRow,
@@ -702,7 +703,17 @@ export const deleteBoothStmts = (
 ): Stmts => ({
   id: before.id,
   stmts: [
-    ...items.flatMap((i) => deleteBoothItemStmts(db, i, ctx).stmts),
+    ...items.map((i) =>
+      logChange(db, {
+        table: boothItem,
+        rowId: i.id,
+        action: 'delete',
+        before: i,
+        after: null,
+        ...ctx,
+      }),
+    ),
+    db.delete(boothItem).where(eq(boothItem.boothId, before.id)),
     db.delete(booth).where(eq(booth.id, before.id)),
     logChange(db, {
       table: booth,

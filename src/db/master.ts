@@ -927,7 +927,16 @@ export type AdminBoothItem = {
   days: string | null
 }
 
-// 開催回の編集ページのブース一覧。booth_no の昇順、同じなら name_as_listed の昇順
+// ブースの並び（管理画面の開催回のページ・公開の開催回のページで共用）。
+// booth_no の文字列の昇順（NULL は最後）、同じなら name_as_listed の昇順
+export const boothOrder = [
+  sql`${booth.boothNo} IS NULL`,
+  asc(booth.boothNo),
+  asc(booth.nameAsListed),
+  asc(booth.id),
+] as const
+
+// 開催回の編集ページのブース一覧。並びは boothOrder
 export const editionBooths = (db: Db, editionId: string): Promise<AdminBoothItem[]> =>
   db
     .select({
@@ -938,7 +947,7 @@ export const editionBooths = (db: Db, editionId: string): Promise<AdminBoothItem
     })
     .from(booth)
     .where(eq(booth.marketEditionId, editionId))
-    .orderBy(asc(booth.boothNo), asc(booth.nameAsListed), asc(booth.id))
+    .orderBy(...boothOrder)
 
 // 開催回の id・名前と親マーケットの名前（ブースの画面の見出し用）
 export const getEditionRef = (db: Db, id: string) =>

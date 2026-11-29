@@ -33,7 +33,7 @@ import {
   updateBooth,
 } from '../../db/master-write'
 import type { AppEnv } from '../../env'
-import { isUniqueViolation } from '../../lib/db-error'
+import { isForeignKeyViolation, isUniqueViolation } from '../../lib/db-error'
 import {
   AdminNotFound,
   AdminPage,
@@ -211,8 +211,14 @@ booths.post('/booths/:id/items', async (c) => {
   if (!v.ok) {
     return c.html(await editPage(db, b, { itemValues: form, itemErrors: v.errors }), 400)
   }
-  await createBoothItem(db, b.row.id, v.value, { actor: { userId: currentUser(c).id } })
-  return c.redirect(`/admin/booths/${b.row.id}`, 302)
+  try {
+    await createBoothItem(db, b.row.id, v.value, { actor: { userId: currentUser(c).id } })
+  } catch (e) {
+    // 確かめた後にブースが消えた（別のタブで削除など）
+    if (!isForeignKeyViolation(e)) throw e
+    return c.html(notFound(), 404)
+  }
+  return c.redirect(`/admin/booths/${b.row.id}#items`, 302)
 })
 
 booths.post('/booth-items/:id/delete', async (c) => {
@@ -220,7 +226,7 @@ booths.post('/booth-items/:id/delete', async (c) => {
   const i = await getBoothItemRow(db, c.req.param('id'))
   if (!i) return c.html(notFound(), 404)
   await deleteBoothItem(db, i, { actor: { userId: currentUser(c).id } })
-  return c.redirect(`/admin/booths/${i.boothId}`, 302)
+  return c.redirect(`/admin/booths/${i.boothId}#items`, 302)
 })
 
 const deletePage = (b: AdminBooth, errors?: readonly string[]) => (
