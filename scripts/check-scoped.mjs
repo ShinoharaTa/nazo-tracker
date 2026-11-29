@@ -139,6 +139,7 @@ const namedOnly = new Map([
   // エクスポートの型（ネタバレメモを持ち得る）。src/lib/export.ts で直列化する
   ['OwnExportAttempt', exportFiles],
   ['OwnExportWish', exportFiles],
+  ['OwnExportMarketVisit', exportFiles],
 ])
 // namedOnly の名前の定義元（表が古くなっていないかの確認に使う）
 const definedIn = new Map([
@@ -149,6 +150,7 @@ const definedIn = new Map([
   ['spoilerHeaders', 'src/ui/spoiler.tsx'],
   ['OwnExportAttempt', 'src/db/scoped.ts'],
   ['OwnExportWish', 'src/db/scoped.ts'],
+  ['OwnExportMarketVisit', 'src/db/scoped.ts'],
 ])
 // 表のどこかに出るファイル（src/db/scoped・src/ui/spoiler の star を許す）
 const namedFiles = new Set([...namedOnly.values()].flat())
