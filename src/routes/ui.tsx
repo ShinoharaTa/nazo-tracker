@@ -235,12 +235,15 @@ ui.get('/works/:id', async (c) => {
   if ('redirect' in r) return c.redirect(`/works/${encodeURIComponent(r.redirect)}`, 302)
   const owner = isOwner(c)
   const user = c.get('user')
-  const repo = user ? scopedTo(db, user.id).own() : null
+  const scoped = user ? scopedTo(db, user.id) : null
+  const repo = scoped ? scoped.own() : null
   const mine = repo
     ? await Promise.all([repo.isWished(r.found.id), repo.attemptsOfWork(r.found.id)]).then(
         ([wished, attempts]) => ({ wished, attempts }),
       )
     : null
+  // 「うちフレンド n 人」。未ログインは引かない（応答は今までと同じで共有キャッシュに載る）
+  const friends = scoped ? await scoped.friendsPlayed(r.found.id) : null
   const counts = (await countsFor(db, [r.found.id])).get(r.found.id) ?? {
     played: 0,
     wish: 0,
@@ -258,6 +261,7 @@ ui.get('/works/:id', async (c) => {
           today={todayJst()}
           mine={mine}
           counts={counts}
+          friends={friends}
           editHref={owner ? `/admin/works/${r.found.id}` : undefined}
           runEditHref={owner ? (runId) => `/admin/runs/${runId}` : undefined}
           images={masterImagesOn(c.env.MASTER_IMAGES)}

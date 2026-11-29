@@ -23,6 +23,7 @@ import {
 import { type GalleryRecord, records, works } from './gallery-data'
 import { Layout } from './Layout'
 import { workKindLabels } from './labels'
+import { WorkFriends } from './master'
 
 const SELECTED = 'r2'
 
@@ -196,6 +197,11 @@ const Detail = () => {
           </button>
         </div>
       </div>
+      {w.friends.length ? (
+        <div class="sect">
+          <WorkFriends friends={w.friends} href="/_ui" />
+        </div>
+      ) : null}
       <div class="sect">
         <SpoilerCard
           src="/_ui/spoiler"
@@ -326,6 +332,10 @@ const Parts = () => (
         cls={doneKindClass}
         label={(k) => doneSeries.find((s) => s.key === k)?.label ?? ''}
       />
+    </div>
+    <div class="sect">
+      <h2>部品: WorkFriends（作品ページ）</h2>
+      <WorkFriends friends={works[0].friends} list />
     </div>
     <div class="sect">
       <h2>部品: Empty</h2>

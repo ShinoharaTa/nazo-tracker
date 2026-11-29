@@ -10,10 +10,12 @@ import type {
   WorkDetailData,
   WorkListItem,
 } from '../db/master'
+import type { FriendPlayed } from '../db/scoped'
 import { type ShownImage, shownImage } from '../lib/image-url'
 import { Empty, Menu, MenuItem, Ticket, TopBar } from './components'
 import {
   type AttemptStatus,
+  attemptStatusLabels,
   countLabel,
   organizationAliasKindLabels,
   runChannelLabels,
@@ -245,12 +247,47 @@ const WorkNums = ({ counts }: { counts: WorkCounts }) => {
   return <p class="work-nums">{nums.map((n) => `${n.label} ${n.value}`).join(' · ')}</p>
 }
 
+// 作品ページに並べるフレンドの上限。超えた分は「ほか n 人」
+export const FRIENDS_SHOWN = 20
+
+// 「うちフレンド n 人」（匿名人数の下の別行）。null（未ログイン）と 0 人は何も出さない。
+// list のときは「表示名 — クリア / 失敗」を最大 FRIENDS_SHOWN 人。href は作品ページへのリンク（記録詳細は人数だけ）
+export const WorkFriends = ({
+  friends,
+  list,
+  href,
+}: {
+  friends: FriendPlayed[] | null
+  list?: boolean
+  href?: string
+}) => {
+  if (!friends?.length) return null
+  const label = `うちフレンド ${friends.length} 人`
+  const rest = friends.length - FRIENDS_SHOWN
+  return (
+    <div class="work-friends">
+      <p>{href ? <a href={href}>{label}</a> : label}</p>
+      {list ? (
+        <ul>
+          {friends.slice(0, FRIENDS_SHOWN).map((f) => (
+            <li>
+              <a href={`/friends/${f.userId}`}>{f.displayName}</a> — {attemptStatusLabels[f.result]}
+            </li>
+          ))}
+          {rest > 0 ? <li>ほか {rest} 人</li> : null}
+        </ul>
+      ) : null}
+    </div>
+  )
+}
+
 // editHref / runEditHref はオーナーのときだけ（作品と各回の「編集」）。images は MASTER_IMAGES === '1'
 export const WorkDetail = ({
   w,
   today,
   mine,
   counts,
+  friends,
   editHref,
   runEditHref,
   images,
@@ -259,6 +296,8 @@ export const WorkDetail = ({
   today: string
   mine: WorkMine
   counts: WorkCounts
+  // その作品をプレイ済みのフレンド。null は未ログイン
+  friends: FriendPlayed[] | null
   editHref?: string
   runEditHref?: (runId: string) => string
   images: boolean
@@ -296,6 +335,7 @@ export const WorkDetail = ({
           </span>
         </div>
         <WorkNums counts={counts} />
+        <WorkFriends friends={friends} list />
       </div>
       <div class="sect">
         {/* 未ログインは /login へ（next は作らない） */}

@@ -1713,6 +1713,23 @@ a.meta,
   border-top: 1px dashed var(--line);
   padding-top: 10px;
 }
+/* 「うちフレンド n 人」と名前の一覧（作品ページ・記録詳細） */
+.work-friends {
+  font-size: 13px;
+  color: var(--muted);
+}
+.work-friends p,
+.work-friends ul {
+  margin: 0;
+}
+.work-friends ul {
+  padding: 0;
+  list-style: none;
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
 /* 押すと沈む・保存直後の蛍光ペン・ステータスのハンコ */
 .btn,
 .fab,

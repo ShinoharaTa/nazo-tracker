@@ -225,6 +225,7 @@ const detailPage = async (
         a.genreIds.includes(g.id),
       )
     : []
+  const friends = await scopedTo(c.get('db'), currentUser(c).id).friendsPlayed(a.workId)
   return (
     <Layout
       title={a.work.title}
@@ -234,6 +235,7 @@ const detailPage = async (
         <RecordDetail
           a={a}
           genres={genres}
+          friends={friends}
           created={created}
           saved={saved}
           statusValues={statusValues}
