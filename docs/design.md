@@ -345,7 +345,7 @@ flowchart LR
 | P4 | リクエスト投稿・一覧、agent トークン、proposal API、承認 UI（差分・部分承認・却下記憶）、自動反映ルール（既定 OFF・7 日間の取り消し）。済み（#5） | P3 |
 | P5 | ローカル MCP（`mcp/`）、`/process-queue`、escape MCP 手順、trailcast インポート | P4 |
 | P6 | Bluesky（AT Proto OAuth）、複数プロバイダ紐付け、復旧コード | P1 |
-| P7 | 出店（market/edition/booth）、gamemarket.jp 取り込み手順、本人向け統計の拡充（得意傾向）・自分のデータのエクスポート。マーケット・開催回の管理画面（`/admin/markets`）は済み（#168） | P3 |
+| P7 | 出店（market/edition/booth）、gamemarket.jp 取り込み手順、本人向け統計の拡充（得意傾向）・自分のデータのエクスポート。マーケット・開催回の管理画面（`/admin/markets`）は済み（#168）、ブース・頒布物の管理画面（開催回のページから）は済み（#175） | P3 |
 | P8 | フレンド（招待リンク・申請・承認・ブロック）、`asFriendOf` の status 射影、作品ページの「フレンド n 人」 | P3 |
 | P9 | 画像（R2、クライアント縮小、EXIF 検査、spoiler は本人のみ、通報・削除、容量上限） | P3 |
 | P10 | ルーム型一覧（都道府県→店舗→作品）、常設 run、kind / is_permanent の推定→承認フロー | P2, P4 |

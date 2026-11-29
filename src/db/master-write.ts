@@ -6,6 +6,8 @@ import { eq } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import type { SQLiteTable } from 'drizzle-orm/sqlite-core'
 import type {
+  BoothInput,
+  BoothItemInput,
   EditionInput,
   MarketInput,
   OrgAliasInput,
@@ -22,6 +24,8 @@ import { nowIso } from '../lib/time'
 import { columnRow, logChange, type WriteCtx } from './change-log'
 import type { Db } from './client'
 import type {
+  BoothItemRow,
+  BoothRow,
   MarketEditionRow,
   MarketRow,
   OrgAliasRow,
@@ -33,6 +37,8 @@ import type {
   WorkRow,
 } from './master'
 import {
+  booth,
+  boothItem,
   market,
   marketEdition,
   organization,
@@ -573,3 +579,158 @@ export const updateEdition = async (
   input: EditionInput,
   ctx: WriteCtx,
 ): Promise<boolean> => runUpdate(db, updateEditionStmts(db, before, input, ctx))
+
+// ---------------------------------------------------------------------------
+// booth / booth_item（出店。時刻列は無い。履歴は change_log のみ。頒布物は追加と削除だけ）
+// ---------------------------------------------------------------------------
+
+export const createBoothStmts = (
+  db: Db,
+  editionId: string,
+  input: BoothInput,
+  ctx: WriteCtx,
+): Stmts => {
+  const row: BoothRow = { id: ulid(), marketEditionId: editionId, ...input }
+  return {
+    id: row.id,
+    stmts: [
+      db.insert(booth).values(row),
+      logChange(db, {
+        table: booth,
+        rowId: row.id,
+        action: 'create',
+        before: null,
+        after: row,
+        ...ctx,
+      }),
+    ],
+  }
+}
+
+export const createBooth = async (
+  db: Db,
+  editionId: string,
+  input: BoothInput,
+  ctx: WriteCtx,
+): Promise<string> => runCreate(db, createBoothStmts(db, editionId, input, ctx))
+
+export const updateBoothStmts = (
+  db: Db,
+  before: BoothRow,
+  input: BoothInput,
+  ctx: WriteCtx,
+): Stmts => {
+  const after: BoothRow = { ...before, ...input }
+  if (sameRow(booth, before, after)) return { id: before.id, stmts: [] }
+  const { id: _, ...set } = after
+  return {
+    id: before.id,
+    stmts: [
+      db.update(booth).set(set).where(eq(booth.id, before.id)),
+      logChange(db, { table: booth, rowId: before.id, action: 'update', before, after, ...ctx }),
+    ],
+  }
+}
+
+export const updateBooth = async (
+  db: Db,
+  before: BoothRow,
+  input: BoothInput,
+  ctx: WriteCtx,
+): Promise<boolean> => runUpdate(db, updateBoothStmts(db, before, input, ctx))
+
+export const createBoothItemStmts = (
+  db: Db,
+  boothId: string,
+  input: BoothItemInput,
+  ctx: WriteCtx,
+): Stmts => {
+  const row: BoothItemRow = { id: ulid(), boothId, ...input }
+  return {
+    id: row.id,
+    stmts: [
+      db.insert(boothItem).values(row),
+      logChange(db, {
+        table: boothItem,
+        rowId: row.id,
+        action: 'create',
+        before: null,
+        after: row,
+        ...ctx,
+      }),
+    ],
+  }
+}
+
+export const createBoothItem = async (
+  db: Db,
+  boothId: string,
+  input: BoothItemInput,
+  ctx: WriteCtx,
+): Promise<string> => runCreate(db, createBoothItemStmts(db, boothId, input, ctx))
+
+export const deleteBoothItemStmts = (db: Db, before: BoothItemRow, ctx: WriteCtx): Stmts => ({
+  id: before.id,
+  stmts: [
+    db.delete(boothItem).where(eq(boothItem.id, before.id)),
+    logChange(db, {
+      table: boothItem,
+      rowId: before.id,
+      action: 'delete',
+      before,
+      after: null,
+      ...ctx,
+    }),
+  ],
+})
+
+export const deleteBoothItem = async (
+  db: Db,
+  before: BoothItemRow,
+  ctx: WriteCtx,
+): Promise<void> => {
+  await runStmts(db, deleteBoothItemStmts(db, before, ctx).stmts)
+}
+
+// ブースを頒布物ごと物理削除する（1 batch。ユーザーの行からは参照されない）。
+// 頒布物は親 id の 1 文で先に消す（FK。読んだ後に足された頒布物も消える）。
+// change_log は読めた頒布物ごとの delete とブースの delete（読んだ後に足された頒布物のログは残らない）
+export const deleteBoothStmts = (
+  db: Db,
+  before: BoothRow,
+  items: readonly BoothItemRow[],
+  ctx: WriteCtx,
+): Stmts => ({
+  id: before.id,
+  stmts: [
+    ...items.map((i) =>
+      logChange(db, {
+        table: boothItem,
+        rowId: i.id,
+        action: 'delete',
+        before: i,
+        after: null,
+        ...ctx,
+      }),
+    ),
+    db.delete(boothItem).where(eq(boothItem.boothId, before.id)),
+    db.delete(booth).where(eq(booth.id, before.id)),
+    logChange(db, {
+      table: booth,
+      rowId: before.id,
+      action: 'delete',
+      before,
+      after: null,
+      ...ctx,
+    }),
+  ],
+})
+
+export const deleteBooth = async (
+  db: Db,
+  before: BoothRow,
+  items: readonly BoothItemRow[],
+  ctx: WriteCtx,
+): Promise<void> => {
+  await runStmts(db, deleteBoothStmts(db, before, items, ctx).stmts)
+}

@@ -1,4 +1,5 @@
 // マーケットと開催回の作成・編集（/admin/markets/*, /admin/editions/*）。削除はしない（market_visit が参照する）。
+// 開催回の編集ページにブース一覧を出す。ブースの作成・編集・削除は admin/booths.tsx。
 // 一覧（/admin/markets）は admin/index.tsx。requireOwner も admin/index.tsx で掛かる。
 // 開催回の親マーケットは URL の :id（作成）か market_edition.market_id（編集）から取り、body の market_id は受け取らない。
 
@@ -17,7 +18,9 @@ import {
 import { currentUser } from '../../auth/middleware'
 import type { Db } from '../../db/client'
 import {
+  type AdminBoothItem,
   type AdminEditionItem,
+  editionBooths,
   getAdminMarket,
   getEditionRow,
   type MarketEditionRow,
@@ -30,6 +33,7 @@ import { isUniqueViolation } from '../../lib/db-error'
 import {
   AdminNotFound,
   AdminPage,
+  EditionBoothsSection,
   EditionForm,
   MarketEditionsSection,
   MarketForm,
@@ -153,6 +157,9 @@ const editionPage = async (
     values: Form
     errors?: readonly string[]
     saved?: boolean
+    // 編集のときだけ。ブースの節を出す
+    id?: string
+    booths?: readonly AdminBoothItem[]
   },
 ) => (
   <AdminPage section="master" title={p.title}>
@@ -167,6 +174,7 @@ const editionPage = async (
         venues={await venueOptions(db)}
       />
     </div>
+    {p.id ? <EditionBoothsSection editionId={p.id} booths={p.booths ?? []} /> : null}
   </AdminPage>
 )
 
@@ -254,6 +262,8 @@ markets.get('/editions/:id', async (c) => {
       market: marketOf(e.m),
       values: editionFormOf(e.row),
       saved: c.req.query('saved') === '1',
+      id: e.row.id,
+      booths: await editionBooths(db, e.row.id),
     }),
   )
 })
@@ -272,6 +282,8 @@ markets.post('/editions/:id', async (c) => {
         market: marketOf(e.m),
         values: form,
         errors: v.errors,
+        id: e.row.id,
+        booths: await editionBooths(db, e.row.id),
       }),
       400,
     )
@@ -288,6 +300,8 @@ markets.post('/editions/:id', async (c) => {
         market: marketOf(e.m),
         values: form,
         errors: [conflict],
+        id: e.row.id,
+        booths: await editionBooths(db, e.row.id),
       }),
       400,
     )

@@ -4,11 +4,13 @@
 
 import type { Db } from '../db/client'
 import {
+  boothDetailUrlTaken,
   editionEscapeUrlTaken,
   editionExternalKeyTaken,
   editionLabelTaken,
   isLiveOrg,
   isLiveVenue,
+  isLiveWork,
   liveOrgImageBlocked,
   marketNameNormTaken,
   orgAliasNormTaken,
@@ -69,6 +71,9 @@ const PRICE_MAX = 999999
 const MARKET_NAME_MAX = 100
 const EDITION_LABEL_MAX = 60
 const EXTERNAL_KEY_MAX = 40
+// ブース番号・出展日（「土」「両日」など）
+const BOOTH_SHORT_MAX = 40
+const BOOTH_PRICE_MAX = 1000000
 
 // url() のあと query/hash 除去・末尾 / 付与（host は url() で小文字）。re に合わなければ msg
 const escapeUrl =
@@ -387,6 +392,65 @@ export const validateEdition = async (db: Db, f: Form, marketId: string, selfId?
     sourceUrl,
     externalKey: key,
   })
+}
+
+// ---------------------------------------------------------------------------
+// booth / booth_item（market_edition_id・booth_id はフォームに出さず URL から）
+// ---------------------------------------------------------------------------
+
+export const boothFields = [
+  'name_as_listed',
+  'organization_id',
+  'booth_no',
+  'detail_url',
+  'days',
+] as const
+
+export type BoothInput = {
+  nameAsListed: string
+  organizationId: string | null
+  boothNo: string | null
+  detailUrl: string | null
+  days: string | null
+}
+
+// ブースの重複のエラー文。書き込みの UNIQUE 違反（検証の後の競合）でも同じ文を出す
+export const BOOTH_DETAIL_URL_TAKEN = 'この開催回に同じ詳細ページの URL のブースがあります。'
+
+// detail_url の重複は同じ開催回の中だけ（UNIQUE(market_edition_id, detail_url)）。空は何件でも可
+export const validateBooth = async (db: Db, f: Form, editionId: string, selfId?: string) => {
+  const errors: string[] = []
+  const nameAsListed = field(errors, '出展者名', f.name_as_listed, str(NAME_MAX), true)
+  const organizationId = await liveOrgId(db, errors, '団体', f.organization_id)
+  const boothNo = field(errors, 'ブース番号', f.booth_no, str(BOOTH_SHORT_MAX))
+  const detailUrl = field(errors, '詳細ページの URL', f.detail_url, url())
+  const days = field(errors, '出展日', f.days, str(BOOTH_SHORT_MAX))
+  if (detailUrl && (await boothDetailUrlTaken(db, editionId, detailUrl, selfId))) {
+    errors.push(BOOTH_DETAIL_URL_TAKEN)
+  }
+  return done<BoothInput>(errors, {
+    nameAsListed: nameAsListed ?? '',
+    organizationId,
+    boothNo,
+    detailUrl,
+    days,
+  })
+}
+
+export const boothItemFields = ['title_as_listed', 'work_id', 'price_yen'] as const
+
+export type BoothItemInput = {
+  titleAsListed: string
+  workId: string | null
+  priceYen: number | null
+}
+
+export const validateBoothItem = async (db: Db, f: Form) => {
+  const errors: string[] = []
+  const titleAsListed = field(errors, '頒布物の名前', f.title_as_listed, str(NAME_MAX), true)
+  const workId = await refId(errors, '作品', f.work_id, (id) => isLiveWork(db, id))
+  const priceYen = field(errors, '価格（円）', f.price_yen, int(0, BOOTH_PRICE_MAX))
+  return done<BoothItemInput>(errors, { titleAsListed: titleAsListed ?? '', workId, priceYen })
 }
 
 // ---------------------------------------------------------------------------

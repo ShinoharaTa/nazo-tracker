@@ -262,3 +262,42 @@ export const insertEdition = async (
   })
   return id
 }
+
+export const insertBooth = async (
+  env: Env,
+  b: {
+    editionId: string
+    nameAsListed: string
+    organizationId?: string
+    boothNo?: string
+    detailUrl?: string
+    days?: string
+  },
+): Promise<string> => {
+  const id = ulid()
+  await insert(env, 'booth', {
+    id,
+    market_edition_id: b.editionId,
+    organization_id: b.organizationId,
+    name_as_listed: b.nameAsListed,
+    booth_no: b.boothNo,
+    detail_url: b.detailUrl,
+    days: b.days,
+  })
+  return id
+}
+
+export const insertBoothItem = async (
+  env: Env,
+  i: { boothId: string; titleAsListed: string; workId?: string; priceYen?: number },
+): Promise<string> => {
+  const id = ulid()
+  await insert(env, 'booth_item', {
+    id,
+    booth_id: i.boothId,
+    work_id: i.workId,
+    title_as_listed: i.titleAsListed,
+    price_yen: i.priceYen,
+  })
+  return id
+}
