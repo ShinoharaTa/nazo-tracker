@@ -12,6 +12,7 @@ import {
   runEscapeUrlTaken,
   shopExists,
   shopUrlTaken,
+  venueNameNormTaken,
   workAliasNormTaken,
   workOfficialUrlTaken,
 } from '../db/master'
@@ -261,12 +262,18 @@ export type VenueInput = {
   organizationId: string | null
 }
 
-export const validateVenue = async (db: Db, f: Form) => {
+// self は編集のときの今の行。作成時と、編集で name_norm が変わるときだけ同名（未統合の会場）を検査する
+export const validateVenue = async (db: Db, f: Form, self?: { id: string; nameNorm: string }) => {
   const errors: string[] = []
   const name = field(errors, '名前', f.name, str(NAME_MAX), true)
   const prefecture = field(errors, '都道府県', f.prefecture, oneOf(prefectures))
   const address = field(errors, '住所', f.address, str(ADDRESS_MAX))
   const organizationId = await liveOrgId(db, errors, '運営団体', f.organization_id)
+  const nameNorm = name ? norm(name) : null
+  if (nameNorm && nameNorm !== self?.nameNorm) {
+    const taken = await venueNameNormTaken(db, nameNorm, self?.id)
+    if (taken) errors.push(`同じ名前の会場があります（${taken.name}）。`)
+  }
   return done<VenueInput>(errors, { name: name ?? '', prefecture, address, organizationId })
 }
 

@@ -399,7 +399,13 @@ export const validateBundle = async (
                 pageUrl: col('logo_page_url'),
               })
             : t === 'venue'
-              ? await validateVenue(db, f)
+              ? await validateVenue(
+                  db,
+                  f,
+                  selfId && typeof target?.name_norm === 'string'
+                    ? { id: selfId, nameNorm: target.name_norm }
+                    : undefined,
+                )
               : await validateShop(db, f, selfId)
     if (!r.ok) return { errors: r.errors, items: d.items, oldValues, noChange: false, inputs: {} }
     // 検証後の値（正規化済み）が全項目で今の値と同じなら変更なし

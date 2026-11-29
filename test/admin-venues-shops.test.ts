@@ -147,6 +147,71 @@ describe('会場', () => {
     expect(await (await get(`/venues/${id}`, member.cookie)).text()).not.toContain('/admin/')
   })
 
+  it('同名（norm() 後に同じ）の会場は作れない。エラーに既存の名前', async () => {
+    await insertVenue(env, { name: '謎ハウス 池袋店' })
+    for (const name of ['謎ハウス 池袋店', '謎ハウス　池袋店', '謎ハウス池袋店']) {
+      const res = await post('/admin/venues/new', { name }, owner.cookie)
+      expect(res.status).toBe(400)
+      expect(await res.text()).toContain('同じ名前の会場があります（謎ハウス 池袋店）。')
+    }
+    await insertVenue(env, { name: 'ＮＡＺＯ Ｂａｓｅ' })
+    const res = await post('/admin/venues/new', { name: 'nazo base' }, owner.cookie)
+    expect(res.status).toBe(400)
+    expect(await res.text()).toContain('同じ名前の会場があります（ＮＡＺＯ Ｂａｓｅ）。')
+    expect(await count('venue', 'name_norm = ?', '謎ハウス池袋店')).toBe(1)
+    expect(await count('venue', 'name_norm = ?', 'nazobase')).toBe(1)
+  })
+
+  it('統合済みの会場と同名は作れる', async () => {
+    const into = await insertVenue(env, { name: '同名統合先' })
+    await insertVenue(env, { name: '同名統合元', mergedIntoId: into })
+    const res = await post('/admin/venues/new', { name: '同名統合元' }, owner.cookie)
+    expect(res.status).toBe(302)
+    expect(await count('venue', 'name = ?', '同名統合元')).toBe(2)
+  })
+
+  it('名前を変えない編集は、他に同名があっても保存できる。既存と同じ名前に変えるとエラー', async () => {
+    const a = await insertVenue(env, { name: '同名既存会場' })
+    // DB の UNIQUE は無いので、検査の前からある同名の行
+    const b = await insertVenue(env, { name: '同名既存会場', prefecture: '大阪府' })
+    const keep = await post(
+      `/admin/venues/${b}`,
+      { name: '同名既存会場', prefecture: '京都府' },
+      owner.cookie,
+    )
+    expect(keep.status).toBe(302)
+    const other = await insertVenue(env, { name: '別名の会場' })
+    const rename = await post(`/admin/venues/${other}`, { name: '同名既存会場' }, owner.cookie)
+    expect(rename.status).toBe(400)
+    expect(await rename.text()).toContain('同じ名前の会場があります（同名既存会場）。')
+    expect(await count('venue', 'id = ? AND name = ?', other, '別名の会場')).toBe(1)
+    expect(await logsOf(a)).toHaveLength(0)
+  })
+
+  it('描画されたフォームの action に POST して作成・更新できる', async () => {
+    const actionOf = (html: string) => {
+      const m = /<form method="post" action="([^"]+)"[^>]*>(?:(?!<\/form>)[\s\S])*name="name"/.exec(
+        html,
+      )
+      if (!m) throw new Error('venue form not found')
+      return m[1].replaceAll('&amp;', '&')
+    }
+    const createAction = actionOf(await (await get('/admin/venues/new', owner.cookie)).text())
+    const created = await post(createAction, { name: 'フォーム経由会場' }, owner.cookie)
+    expect(created.status).toBe(302)
+    const id = idFromLocation(created, '/admin/venues')
+
+    const updateAction = actionOf(await (await get(`/admin/venues/${id}`, owner.cookie)).text())
+    const updated = await post(
+      updateAction,
+      { name: 'フォーム経由会場', prefecture: '東京都' },
+      owner.cookie,
+    )
+    expect(updated.status).toBe(302)
+    expect(updated.headers.get('location')).toBe(`/admin/venues/${id}?saved=1`)
+    expect(await count('venue', 'id = ? AND prefecture = ?', id, '東京都')).toBe(1)
+  })
+
   it('管理一覧は統合済みも出し note に統合先', async () => {
     const into = await insertVenue(env, { name: 'カイジョウ一覧先' })
     await insertVenue(env, { name: 'カイジョウ一覧元', mergedIntoId: into })

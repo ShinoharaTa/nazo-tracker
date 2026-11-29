@@ -6,7 +6,7 @@ import app from '../src/index'
 import { ulid } from '../src/lib/id'
 import { fingerprintOf } from '../src/pipeline/fields'
 import { loginAs } from './helpers/auth'
-import { insertOrg, insertRun, insertWork } from './helpers/master'
+import { insertOrg, insertRun, insertVenue, insertWork } from './helpers/master'
 
 let token = ''
 let tokenId = ''
@@ -371,6 +371,57 @@ describe('POST /api/agent/proposals の書き込み', () => {
     expect(r).toEqual({
       status: 409,
       body: { error: 'duplicate_escape_id_url', run_id: runId, work_id: workId },
+    })
+  })
+
+  it('同名の会場の create は 409 duplicate_venue と venue_id（束の @venue も）', async () => {
+    const u = uniq()
+    const venueId = await insertVenue(env, { name: `謎ハウス 池袋店 ${u}` })
+    // 統合済みの同名は返さない
+    await insertVenue(env, { name: `謎ハウス 池袋店 ${u}`, mergedIntoId: venueId })
+    expect(
+      await post('/api/agent/proposals', {
+        kind: 'create',
+        target_table: 'venue',
+        fields: [f('venue.name', `謎ハウス　池袋店${u}`), f('venue.prefecture', '東京都')],
+      }),
+    ).toEqual({ status: 409, body: { error: 'duplicate_venue', venue_id: venueId } })
+    expect(
+      await post('/api/agent/proposals', {
+        kind: 'create',
+        target_table: 'work',
+        fields: [
+          f('work.title', `店舗の作品 ${uniq()}`),
+          f('run.channel', 'performance'),
+          f('run.venue_id', '@venue'),
+          f('venue.name', `謎ハウス 池袋店 ${u}`),
+        ],
+      }),
+    ).toEqual({ status: 409, body: { error: 'duplicate_venue', venue_id: venueId } })
+  })
+
+  it('会場の update: 名前を変えなければ同名が他にあっても通り、既存と同じ名前に変えると 400', async () => {
+    const name = `同名の店舗 ${uniq()}`
+    await insertVenue(env, { name })
+    const self = await insertVenue(env, { name, prefecture: '大阪府' })
+    const keep = await post('/api/agent/proposals', {
+      kind: 'update',
+      target_table: 'venue',
+      target_id: self,
+      fields: [f('venue.prefecture', '京都府')],
+    })
+    expect(keep.status).toBe(201)
+    const other = await insertVenue(env, { name: `別の店舗 ${uniq()}` })
+    expect(
+      await post('/api/agent/proposals', {
+        kind: 'update',
+        target_table: 'venue',
+        target_id: other,
+        fields: [f('venue.name', name)],
+      }),
+    ).toEqual({
+      status: 400,
+      body: { error: 'invalid_fields', details: [`同じ名前の会場があります（${name}）。`] },
     })
   })
 

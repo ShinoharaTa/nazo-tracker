@@ -770,6 +770,25 @@ export const isLiveVenue = async (db: Db, id: string): Promise<boolean> =>
     .where(and(eq(venue.id, id), isNull(venue.mergedIntoId)))
     .get())
 
+// name_norm が同じ未統合の会場（exceptId 以外）。エラー文と agent の 409 で使うので id と名前を返す
+export const venueNameNormTaken = async (
+  db: Db,
+  nameNorm: string,
+  exceptId?: string,
+): Promise<{ id: string; name: string } | undefined> =>
+  db
+    .select({ id: venue.id, name: venue.name })
+    .from(venue)
+    .where(
+      and(
+        eq(venue.nameNorm, nameNorm),
+        isNull(venue.mergedIntoId),
+        exceptId ? ne(venue.id, exceptId) : undefined,
+      ),
+    )
+    .orderBy(venue.id)
+    .get()
+
 export const shopExists = async (db: Db, id: string): Promise<boolean> =>
   !!(await db.select({ id: shop.id }).from(shop).where(eq(shop.id, id)).get())
 

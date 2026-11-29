@@ -9,7 +9,13 @@ import { ulid } from '../src/lib/id'
 import { isoToJstDate } from '../src/lib/time'
 import { approvalChoiceOf, buildApproval } from '../src/pipeline/apply'
 import { loginAs, ORIGIN } from './helpers/auth'
-import { insertOrg, insertOrgAlias, insertWork, insertWorkAlias } from './helpers/master'
+import {
+  insertOrg,
+  insertOrgAlias,
+  insertVenue,
+  insertWork,
+  insertWorkAlias,
+} from './helpers/master'
 
 let token = ''
 let owner = { cookie: '', userId: '' }
@@ -302,6 +308,21 @@ describe('束の参照（@organization / @shop）', () => {
     expect(res.status).toBe(400)
     expect(await res.text()).toContain('この提案で作る会場を指しています')
     expect((await proposalOf(id))?.status).toBe('pending')
+  })
+
+  it('承認待ちの間に同名の会場ができた提案は、承認時に検証エラーで止まり会場が増えない', async () => {
+    const name = `承認待ちの店舗 ${uniq()}`
+    const id = await propose({
+      kind: 'create',
+      target_table: 'venue',
+      fields: [f('venue.name', name), f('venue.prefecture', '東京都')],
+    })
+    await insertVenue(env, { name })
+    const res = await approve(id)
+    expect(res.status).toBe(400)
+    expect(await res.text()).toContain(`同じ名前の会場があります（${name}）。`)
+    expect((await proposalOf(id))?.status).toBe('pending')
+    expect(await count('SELECT COUNT(*) AS n FROM venue WHERE name = ?', name)).toBe(1)
   })
 
   it('回から参照されていない会場の節には注記が出る', async () => {

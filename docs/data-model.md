@@ -102,6 +102,9 @@ erDiagram
 ### venue（会場）
 `id, name, name_norm, prefecture, address, organization_id NULL(常設店舗の運営団体), merged_into_id`
 
+- 同じ `name_norm` の未統合の会場は作れない（管理画面・提案の承認とも validators で「同じ名前の会場があります（<既存の名前>）。」。統合済みの会場とは同名でよい）。編集では名前（`name_norm`）を変えるときだけ検査する。DB の UNIQUE は無い。
+- 店舗（ルーム型の常設店舗）も会場の 1 行。1 店舗 = 1 行で、部屋ごとには分けない。名前は `<団体名> <店舗名>`（半角スペース 1 つ。団体名は `organization.name` の表記）。例「謎ハウス 池袋店」「東京密室 秋葉原店」。店舗が固有の名前を持つなら公式名だけ（例「東京ミステリーサーカス」「NANICA」）で、団体名を重ねない。`organization_id` に運営団体、`prefecture` は必ず入れる（agent は住所から。分からなければ提案しない）。
+
 ### shop（販売先）
 `id, name, kind(booth / official_store / physical_store / other), url UNIQUE NULL, organization_id NULL`
 
