@@ -1,4 +1,4 @@
-// 画面のルート。作品・団体・会場はマスタの実データ。記録（/records/*）は routes/records.tsx、統計は本人の記録を集計する（src/lib/stats.ts）。
+// 画面のルート。作品・団体・会場・出店はマスタの実データ。記録（/records/*）は routes/records.tsx、統計は本人の記録を集計する（src/lib/stats.ts）。
 
 import { type Context, Hono } from 'hono'
 import { deleteAccount } from '../auth/account'
@@ -9,7 +9,19 @@ import { clearSessionCookie, type SessionUser } from '../auth/session'
 import type { Db } from '../db/client'
 import { countsFor, type WorkCounts } from '../db/counts'
 import { friendCounts } from '../db/friends'
-import { getOrg, getVenue, getWork, listGenres, listWorks, type WorkListItem } from '../db/master'
+import {
+  EDITION_BOOTHS_PAGE,
+  getEditionDetail,
+  getOrg,
+  getVenue,
+  getWork,
+  listGenres,
+  listMarkets,
+  listWorks,
+  orgBooths,
+  type WorkListItem,
+  workChannels,
+} from '../db/master'
 import { countPendingProposals } from '../db/proposals'
 import { countRequests } from '../db/requests'
 import { EXPORT_PART, EXPORT_WISHLIST_LIMIT, type OwnRepo, scopedTo } from '../db/scoped'
@@ -28,7 +40,14 @@ import { computeStats, defaultView, wishlistOldestDays } from '../lib/stats'
 import { nowIso, todayJst } from '../lib/time'
 import { Empty, Field, Menu, MenuItem, Pager, SearchIcon, Switch, TopBar } from '../ui/components'
 import { DataPolicy, Document, Layout } from '../ui/Layout'
-import { OrgDetail, VenueDetail, WorkDetail, WorkTicket } from '../ui/master'
+import {
+  EditionDetail,
+  MarketsList,
+  OrgDetail,
+  VenueDetail,
+  WorkDetail,
+  WorkTicket,
+} from '../ui/master'
 import { RequestNewWorkLink } from '../ui/requests'
 import { StatsPage } from '../ui/stats'
 
@@ -114,6 +133,9 @@ const WorksList = ({
         )
       })}
     </nav>
+    <p class="note">
+      <a href="/markets">出店イベント ›</a>
+    </p>
     {kind === 'room' ? <p class="note">都道府県 → 店舗の順で探す機能は準備中です。</p> : null}
     <div class="list">
       {items.length ? (
@@ -236,15 +258,16 @@ ui.get('/works/:id', async (c) => {
   const owner = isOwner(c)
   const user = c.get('user')
   const repo = user ? scopedTo(db, user.id).own() : null
-  const mine = repo
-    ? await Promise.all([repo.isWished(r.found.id), repo.attemptsOfWork(r.found.id)]).then(
-        ([wished, attempts]) => ({ wished, attempts }),
-      )
-    : null
-  const counts = (await countsFor(db, [r.found.id])).get(r.found.id) ?? {
-    played: 0,
-    wish: 0,
-  }
+  const [mine, countMap, channels] = await Promise.all([
+    repo
+      ? Promise.all([repo.isWished(r.found.id), repo.attemptsOfWork(r.found.id)]).then(
+          ([wished, attempts]) => ({ wished, attempts }),
+        )
+      : null,
+    countsFor(db, [r.found.id]),
+    workChannels(db, r.found.id, r.found.runs),
+  ])
+  const counts = countMap.get(r.found.id) ?? { played: 0, wish: 0 }
   // ログイン中は本人の記録を含むので共有キャッシュに載せない
   if (user) c.header('Cache-Control', 'private, no-store')
   return c.html(
@@ -258,6 +281,7 @@ ui.get('/works/:id', async (c) => {
           today={todayJst()}
           mine={mine}
           counts={counts}
+          channels={channels}
           editHref={owner ? `/admin/works/${r.found.id}` : undefined}
           runEditHref={owner ? (runId) => `/admin/runs/${runId}` : undefined}
           images={masterImagesOn(c.env.MASTER_IMAGES)}
@@ -272,6 +296,13 @@ ui.get('/orgs/:id', async (c) => {
   const r = await getOrg(db, c.req.param('id'))
   if (!r) return c.html(await masterNotFound(c), 404)
   if ('redirect' in r) return c.redirect(`/orgs/${encodeURIComponent(r.redirect)}`, 302)
+  const [counts, booths] = await Promise.all([
+    countsFor(
+      db,
+      r.found.works.map((w) => w.id),
+    ),
+    orgBooths(db, r.found.id),
+  ])
   return c.html(
     <Layout
       title={r.found.name}
@@ -280,12 +311,8 @@ ui.get('/orgs/:id', async (c) => {
       right={
         <OrgDetail
           o={r.found}
-          counts={
-            await countsFor(
-              db,
-              r.found.works.map((w) => w.id),
-            )
-          }
+          counts={counts}
+          booths={booths}
           editHref={isOwner(c) ? `/admin/orgs/${r.found.id}` : undefined}
           images={masterImagesOn(c.env.MASTER_IMAGES)}
         />
@@ -311,6 +338,46 @@ ui.get('/venues/:id', async (c) => {
           editHref={isOwner(c) ? `/admin/venues/${r.found.id}` : undefined}
         />
       }
+    />,
+  )
+})
+
+// 出店（公開。作品・団体・会場と同じく未ログインでも読める）。PC は 1 カラム（右ページに作品一覧の表紙を出さない）
+ui.get('/markets', async (c) =>
+  c.html(
+    <Layout
+      title="出店イベント"
+      tab="works"
+      single
+      left={<MarketsList markets={await listMarkets(c.get('db'))} />}
+    />,
+  ),
+)
+
+ui.get('/markets/:editionId', async (c) => {
+  const page = toPage(c.req.query('page'))
+  const e = await getEditionDetail(c.get('db'), c.req.param('editionId'), page)
+  if (!e) {
+    return c.html(
+      <Layout
+        title="見つかりませんでした"
+        tab="works"
+        single
+        left={<NotFound back="/markets" />}
+      />,
+      404,
+    )
+  }
+  // 範囲外の頁（2 頁目以降でブースが 0 件）は 1 頁目へ
+  if (page > 1 && e.booths.length === 0) {
+    return c.redirect(`/markets/${encodeURIComponent(e.id)}`, 302)
+  }
+  return c.html(
+    <Layout
+      title={`${e.market.name} ${e.label}`}
+      tab="works"
+      single
+      left={<EditionDetail e={e} page={page} pageSize={EDITION_BOOTHS_PAGE} />}
     />,
   )
 })
