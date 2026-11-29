@@ -81,7 +81,113 @@ const cases = [
     1,
   ],
   ['生 SQL: FROM market_visit', { 'src/db/x.ts': 'sql`SELECT * FROM market_visit`' }, 1],
-  // 陽性の対照: フレンド系・user の生 SQL、client.ts の star import、コメント中の SQL は通る
+  ['dynamic import（schema）', { 'src/routes/x.ts': "const s = await import('../db/schema')" }, 1],
+  ['dynamic import（無関係でも）', { 'src/routes/x.ts': "const m = await import('./y')" }, 1],
+  ['require', { 'src/routes/x.ts': "const s = require('../db/schema')" }, 1],
+  ['typeof import() の型', { 'src/routes/x.ts': "type T = import('../db/scoped').OwnSpoiler" }, 1],
+  ['db._.fullSchema', { 'src/routes/x.ts': 'db.select().from(db._.fullSchema.attempt)' }, 1],
+  ['.js も見る', { 'src/routes/x.js': "import { attempt } from '../db/schema'" }, 1],
+  ['.mjs も見る', { 'src/routes/x.mjs': "import * as s from '../db/schema.ts'" }, 1],
+  ['client.ts の star', { 'src/db/client.ts': "import * as schema from './schema'" }, 1],
+  [
+    '許可リストからの再輸出（counts.ts）',
+    { 'src/db/counts.ts': "export { attempt } from './schema'" },
+    1,
+  ],
+  [
+    '別名 import（OwnSpoiler）',
+    { 'src/routes/x.ts': "import { type OwnSpoiler as S } from '../db/scoped'" },
+    1,
+  ],
+  [
+    '別ファイル経由（OwnSpoiler を ui/spoiler から）',
+    { 'src/routes/x.ts': "import type { OwnSpoiler } from '../ui/spoiler'" },
+    1,
+  ],
+  ['scoped の star', { 'src/routes/x.ts': "import * as S from '../db/scoped'" }, 1],
+  [
+    'spoilerResponse（許可外の ui.tsx）',
+    { 'src/routes/ui.tsx': "import { spoilerResponse } from '../ui/spoiler'" },
+    1,
+  ],
+  [
+    'エクスポート型（UI 以外でも）',
+    { 'src/routes/x.ts': "import type { OwnExportAttempt } from '../db/scoped'" },
+    1,
+  ],
+  [
+    'getSpoiler（許可外の ui.tsx）',
+    { 'src/routes/ui.tsx': 'const s = await own.getSpoiler(id)' },
+    1,
+  ],
+  // PR #188 のレビューで tsc と旧 check:scoped を通った書き方
+  [
+    'as Parameters<typeof spoilerResponse>[1]（ui.tsx）',
+    {
+      'src/routes/ui.tsx': [
+        "import { spoilerResponse } from '../ui/spoiler'",
+        "spoilerResponse(c, x as Parameters<typeof spoilerResponse>[1], { back: '/', tab: 'records' })",
+      ].join('\n'),
+    },
+    1,
+  ],
+  [
+    'as never で spoilerResponse に渡す（ui.tsx）',
+    {
+      'src/routes/ui.tsx': [
+        "import { spoilerResponse } from '../ui/spoiler'",
+        "spoilerResponse(c, x as never, { back: '/', tab: 'records' })",
+      ].join('\n'),
+    },
+    1,
+  ],
+  [
+    'import type { OwnSpoiler as S } のあと as S（records.tsx）',
+    {
+      'src/routes/records.tsx': [
+        "import type { OwnSpoiler as S } from '../db/scoped'",
+        "import { spoilerResponse } from '../ui/spoiler'",
+        "spoilerResponse(c, x as S, { back: '/', tab: 'records' })",
+      ].join('\n'),
+    },
+    1,
+  ],
+  [
+    'default と名前付きの混在（import d, { OwnSpoiler }）',
+    { 'src/routes/x.ts': "import d, { OwnSpoiler } from '../db/scoped'" },
+    1,
+  ],
+  // 陽性の対照: 許可リストのファイルの import と、型引数の OwnSpoiler（旧 `<OwnSpoiler>` 検査の誤検知）は通る
+  [
+    '対照: 名前の許可リストの import と型引数',
+    {
+      'src/routes/records.tsx': [
+        "import { spoilerHeaders, spoilerResponse } from '../ui/spoiler'",
+        'const s = await own(c).getSpoiler(id)',
+      ].join('\n'),
+      'src/ui/spoiler.tsx': [
+        "import type { OwnSpoiler } from '../db/scoped'",
+        'export const f = async (p: Promise<OwnSpoiler>): Promise<OwnSpoiler> => await p',
+        'export const g = (xs: Array<OwnSpoiler>) => xs.map((x) => <OwnSpoiler>x)',
+      ].join('\n'),
+      'src/lib/export.ts': "import type { OwnExportAttempt, OwnExportWish } from '../db/scoped'",
+      'src/routes/gallery.tsx':
+        "import { SpoilerFragment, SpoilerPage, spoilerHeaders } from '../ui/spoiler'",
+      'src/ui/records.tsx': [
+        "import { type OwnAttempt, type OwnAttemptRow } from '../db/scoped'",
+        "// import('../db/schema')",
+        '/* require("../db/schema") */',
+      ].join('\n'),
+      'src/db/client.ts': "import { drizzle } from 'drizzle-orm/d1'",
+      'src/db/scoped.ts': [
+        "import { attempt } from './schema'",
+        'export const h = (): Promise<OwnSpoiler | null> => getSpoiler()',
+        'const x = {} as OwnSpoiler',
+      ].join('\n'),
+    },
+    0,
+  ],
+  // 陽性の対照: フレンド系・user の生 SQL、コメント中の SQL は通る
   [
     '対照: friend_request / friendship / block / user / session_token',
     {
@@ -94,7 +200,6 @@ const cases = [
         'sql`SELECT * FROM attempts_log`',
         '// SELECT * FROM attempt',
       ].join('\n'),
-      'src/db/client.ts': "import * as schema from './schema'",
       'src/db/scoped.ts': "import { attempt, vFriendAttempt } from './schema'\nsql`FROM attempt`",
       'src/db/counts.ts': "import { attempt } from './schema'\nsql`FROM attempt a`",
     },
