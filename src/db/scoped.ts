@@ -276,7 +276,7 @@ export type OwnRepo = {
   ): Promise<boolean>
   // 他人の id・無い id・別の開催回の来場は false
   deleteMarketVisit(editionId: string, visitId: string): Promise<boolean>
-  // ふりかえりの「来場したイベント n 回」（来場の行数）
+  // ふりかえりの「来場したイベント n 回」（来場のある開催回の数。同じ開催回に 2 日行っても 1 回）
   marketVisitCount(): Promise<number>
   // エクスポート。visited_on ASC, id ASC で全件
   exportMarketVisits(): Promise<OwnExportMarketVisit[]>
@@ -931,7 +931,7 @@ const ownRepo = (db: Db, viewerId: string): OwnRepo => ({
 
   async marketVisitCount() {
     const row = await db
-      .select({ n: sql<number>`count(*)` })
+      .select({ n: sql<number>`count(DISTINCT ${marketVisit.marketEditionId})` })
       .from(marketVisit)
       .where(eq(marketVisit.userId, viewerId))
       .get()

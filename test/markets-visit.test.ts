@@ -102,7 +102,7 @@ describe('未ログイン', () => {
     }
   })
 
-  it('来場の追加・削除の POST は /login へ、行は書かない', async () => {
+  it('来場の追加・削除の POST は 401（requireUser）、行は書かない・消えない', async () => {
     const { cookie, userId } = await loginAs(env, { subject: 'mv-anon-owner' })
     await postAs(`/markets/${ids.ed}/visits`, cookie, { visited_on: '2026-05-16' })
     const [row] = await visitRows(userId)
@@ -110,11 +110,9 @@ describe('未ログイン', () => {
       n: number
     }>()
     const add = await post(`/markets/${ids.ed}/visits`, { visited_on: '2026-05-17' })
-    expect(add.status).toBe(302)
-    expect(add.headers.get('location')).toBe('/login')
+    expect(add.status).toBe(401)
     const del = await post(`/markets/${ids.ed}/visits/${row.id}/delete`, {})
-    expect(del.status).toBe(302)
-    expect(del.headers.get('location')).toBe('/login')
+    expect(del.status).toBe(401)
     const after = await env.DB.prepare('SELECT COUNT(*) AS n FROM market_visit').first<{
       n: number
     }>()
@@ -195,6 +193,13 @@ describe('来場の追加と削除（描画されたフォームの action に P
     ['実在しない日', 'nodate', { visited_on: '2026-02-30' }, '来場日は YYYY-MM-DD'],
     ['未来', 'future', { visited_on: addDay(todayJst(), 1) }, '来場日に未来の日付は使えません。'],
     [
+      '2000 年より前',
+      'old',
+      { visited_on: '1999-12-31' },
+      '来場日は 2000-01-01 以降にしてください。',
+    ],
+    ['0001 年', 'year1', { visited_on: '0001-01-01' }, '来場日は 2000-01-01 以降にしてください。'],
+    [
       'メモ 501 字',
       'memo',
       { visited_on: '2026-05-16', memo: 'あ'.repeat(501) },
@@ -213,10 +218,63 @@ describe('来場の追加と削除（描画されたフォームの action に P
     for (const body of [
       { visited_on: todayJst(), memo: '' },
       { visited_on: '2020-01-01', memo: 'あ'.repeat(500) },
+      { visited_on: '2000-01-01', memo: '' },
     ]) {
       expect((await addVisitViaForm(cookie, ids.ed, body)).status).toBe(302)
     }
-    expect((await visitRows(userId)).length).toBe(2)
+    expect((await visitRows(userId)).length).toBe(3)
+  })
+
+  it('1 つの開催回に 10 件まで。11 件目はフォームエラーで書かない。別の開催回なら可', async () => {
+    const { cookie, userId } = await loginAs(env, { subject: 'mv-limit' })
+    for (let i = 1; i <= 10; i++) {
+      const d = `2026-01-${String(i).padStart(2, '0')}`
+      expect((await postAs(`/markets/${ids.ed}/visits`, cookie, { visited_on: d })).status).toBe(
+        302,
+      )
+    }
+    const res = await postAs(`/markets/${ids.ed}/visits`, cookie, { visited_on: '2026-01-11' })
+    expect(res.status).toBe(400)
+    expect(await res.text()).toContain('この開催回の来場は 10 件までです。')
+    expect((await visitRows(userId)).length).toBe(10)
+    expect(
+      (await postAs(`/markets/${ids.ed2}/visits`, cookie, { visited_on: '2026-01-11' })).status,
+    ).toBe(302)
+  })
+
+  it('確かめた後の UNIQUE 違反（trigger で先に同じ日を入れる）もルート経由で 400、行は増えない', async () => {
+    const { cookie, userId } = await loginAs(env, { subject: 'mv-race-route' })
+    await env.DB.prepare(
+      `CREATE TRIGGER mv_race BEFORE INSERT ON market_visit WHEN NEW.memo = 'race'
+       BEGIN
+         INSERT INTO market_visit (id, user_id, market_edition_id, visited_on)
+         VALUES (NEW.id || '-dup', NEW.user_id, NEW.market_edition_id, NEW.visited_on);
+       END`,
+    ).run()
+    try {
+      const res = await postAs(`/markets/${ids.ed}/visits`, cookie, {
+        visited_on: '2026-05-16',
+        memo: 'race',
+      })
+      expect(res.status).toBe(400)
+      expect(await res.text()).toContain('その日は記録済みです。')
+    } finally {
+      await env.DB.prepare('DROP TRIGGER mv_race').run()
+    }
+    expect(await visitRows(userId)).toEqual([])
+  })
+
+  it('メモは HTML エスケープして文字として出し、改行はそのまま（pre-wrap）', async () => {
+    const { cookie } = await loginAs(env, { subject: 'mv-escape' })
+    const memo = '<script>alert(1)</script>\n2 行目'
+    expect(
+      (await postAs(`/markets/${ids.ed}/visits`, cookie, { visited_on: '2026-05-16', memo }))
+        .status,
+    ).toBe(302)
+    const visits = section(await html(`/markets/${ids.ed}`, cookie), '来場') ?? ''
+    expect(visits).not.toContain('<script>alert(1)</script>')
+    expect(visits).toContain('&lt;script&gt;alert(1)&lt;/script&gt;\n2 行目')
+    expect(visits).toContain('white-space:pre-wrap')
   })
 
   it('無い開催回への追加は 404', async () => {
@@ -405,5 +463,80 @@ describe('認可', () => {
     expect((await post(`/markets/${ids.ed}/visits/x/delete`, {}, auth)).status).toBe(403)
     expect((await get('/settings/export/market-visits.csv', auth)).status).toBe(403)
     expect(await visitRows(userId)).toEqual([])
+  })
+})
+
+describe('数え方・クエリ数・CSRF', () => {
+  it('「来場したイベント n 回」は来場のある開催回の数（同じ開催回に 2 日でも 1 回）', async () => {
+    const { cookie, userId } = await loginAs(env, { subject: 'mv-count' })
+    for (const [ed, d] of [
+      [ids.ed, '2026-05-16'],
+      [ids.ed, '2026-05-17'],
+      [ids.ed2, '2025-11-15'],
+    ]) {
+      expect((await postAs(`/markets/${ed}/visits`, cookie, { visited_on: d })).status).toBe(302)
+    }
+    expect((await visitRows(userId)).length).toBe(3)
+    expect(await scopedTo(createDb(env.DB), userId).own().marketVisitCount()).toBe(2)
+    expect(section(await html('/stats?view=all', cookie), '出店イベント')).toContain(
+      '来場したイベント 2 回',
+    )
+  })
+
+  it('ログイン中のクエリ数（/markets・開催回のページ・来場の追加の成功）', async () => {
+    const { cookie } = await loginAs(env, { subject: 'mv-calls' })
+    const count = async (path: string, init: RequestInit = {}) => {
+      const c = countingD1(env.DB)
+      const res = await app.request(path, init, { ...env, DB: c.db })
+      return { status: res.status, calls: c.n.calls }
+    }
+    expect(await count('/markets', { headers: { Cookie: cookie } })).toEqual({
+      status: 200,
+      calls: 3,
+    })
+    expect(await count(`/markets/${ids.ed}`, { headers: { Cookie: cookie } })).toEqual({
+      status: 200,
+      calls: 5,
+    })
+    expect(
+      await count(`/markets/${ids.ed}/visits`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          Cookie: cookie,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({ visited_on: '2026-05-16' }).toString(),
+      }),
+    ).toEqual({ status: 302, calls: 4 })
+  })
+
+  it('Origin 無し・別 Origin の POST は 403 で、行は増えない・消えない', async () => {
+    const { cookie, userId } = await loginAs(env, { subject: 'mv-csrf' })
+    expect(
+      (await postAs(`/markets/${ids.ed}/visits`, cookie, { visited_on: '2026-05-16' })).status,
+    ).toBe(302)
+    const [row] = await visitRows(userId)
+    const raw = (path: string, origin: string | null, body: Record<string, string>) =>
+      app.request(
+        path,
+        {
+          method: 'POST',
+          headers: {
+            Cookie: cookie,
+            'Content-Type': 'application/x-www-form-urlencoded',
+            ...(origin ? { Origin: origin } : {}),
+          },
+          body: new URLSearchParams(body).toString(),
+        },
+        env,
+      )
+    for (const origin of [null, 'https://evil.example']) {
+      const add = await raw(`/markets/${ids.ed}/visits`, origin, { visited_on: '2026-05-17' })
+      expect(add.status, String(origin)).toBe(403)
+      const del = await raw(`/markets/${ids.ed}/visits/${row.id}/delete`, origin, {})
+      expect(del.status, String(origin)).toBe(403)
+    }
+    expect((await visitRows(userId)).map((r) => r.id)).toEqual([row.id])
   })
 })

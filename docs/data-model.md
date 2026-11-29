@@ -283,10 +283,10 @@ INDEX(user_id, status), INDEX(user_id, finished_on), INDEX(user_id, work_id), **
 `id, user_id, market_edition_id, visited_on, memo`
 - UNIQUE(user_id, market_edition_id, visited_on)（`market_visit_user_edition_day_unique`、0010）— 同じ日の重複防止 + 本人の絞り込み
 - **本人だけ**（フレンド・他人・未ログイン・agent・オーナーの管理画面にも出さない）。来場人数・集計は公開ページに出さない。専用の来場一覧ページは作らない。購入記録・ブースとは結び付けない。読み書きは `own()` の `marketVisitsOf` / `visitedEditionIds` / `addMarketVisit` / `deleteMarketVisit` / `marketVisitCount` / `exportMarketVisits` だけ
-- 書き込み（要ログイン。未ログインの POST は `/login` へ 302、Bearer 付きは 403）:
-  - `POST /markets/:editionId/visits`: `visited_on`（必須、YYYY-MM-DD の実在する日、未来（今日 JST より後）は不可。開催回の期間とは照らし合わせない。フォームの既定は今日 JST）・`memo`（500 字、改行可）。同じ日の二重登録は 400「その日は記録済みです。」（先に本人の来場を見て弾き、その後の競合は UNIQUE 違反を `isUniqueViolation` で拾う）。無い開催回は 404
+- 書き込み（要ログイン。`requireUser` なので未ログインの POST は 401、Bearer 付きは 403、Origin 違いは CSRF で 403）:
+  - `POST /markets/:editionId/visits`: `visited_on`（必須、YYYY-MM-DD の実在する日、2000-01-01 以降、未来（今日 JST より後）は不可。開催回の期間とは照らし合わせない。フォームの既定は今日 JST）・`memo`（500 字、改行可）。同じ日の二重登録は 400「その日は記録済みです。」（先に本人の来場を見て弾き、その後の競合は UNIQUE 違反を `isUniqueViolation` で拾う）。1 つの開催回の来場は 10 件まで（超えたら 400「この開催回の来場は 10 件までです。」。エクスポートは上限なし）。無い開催回は 404。成功時は開催回の存在（`getEditionRef`）と本人の来場だけを読み、ブース・頒布物（`getEditionDetail`）は 400 の再描画のときだけ引く
   - `POST /markets/:editionId/visits/:id/delete`: 確認なし（進行ログの削除と同じ）。他人の id・無い id・別の開催回の来場は 404 で行は残る
-- 表示: `/markets` の開催回の行に印「行った」、開催回のページに節「来場」（visited_on DESC、各行に削除）と追加フォーム。ふりかえり（`/stats?view=all`）に「来場したイベント n 回」（本人の来場の行数）。退会で消える（`src/auth/account.ts`）
+- 表示: `/markets` の開催回の行に印「行った」、開催回のページに節「来場」（visited_on DESC、各行に削除）と追加フォーム。ふりかえり（`/stats?view=all`）に「来場したイベント n 回」（来場のある開催回の数 = `count(DISTINCT market_edition_id)`。同じ開催回に 2 日来場しても 1 回で、`/markets` の印と同じ単位）。退会で消える（`src/auth/account.ts`）
 
 ## 4. 補完パイプライン（→ [agent-pipeline.md](./agent-pipeline.md)）
 

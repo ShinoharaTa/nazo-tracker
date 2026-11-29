@@ -12,6 +12,7 @@ import { friendCounts } from '../db/friends'
 import {
   EDITION_BOOTHS_PAGE,
   getEditionDetail,
+  getEditionRef,
   getOrg,
   getVenue,
   getWork,
@@ -58,6 +59,9 @@ import { StatsPage } from '../ui/stats'
 const ui = new Hono<AppEnv>({ strict: false })
 
 ui.use('/stats', requireUser)
+// 来場の書き込み（/markets と開催回のページ自体は公開）
+ui.use('/markets/:editionId/visits', requireUser)
+ui.use('/markets/:editionId/visits/*', requireUser)
 ui.use('/settings/*', requireUser)
 // 設定は本人のデータなので共有キャッシュに載せない（既に付いていれば上書きしない）
 ui.use('/settings/*', async (c, next) => {
@@ -403,38 +407,42 @@ ui.get('/markets/:editionId', async (c) => {
 })
 
 const VISIT_DUPLICATE = 'その日は記録済みです。'
+// 1 つの開催回に記録できる来場の数
+const VISITS_PER_EDITION = 10
 
-// 来場の追加。開催回の id は URL の :editionId だけから取る。未ログインは POST でも /login へ
+// 来場の追加。開催回の id は URL の :editionId だけから取る。
+// 成功時は開催回の存在と本人の来場だけを読み、ブース・頒布物（getEditionDetail）は 400 の再描画のときだけ引く
 ui.post('/markets/:editionId/visits', async (c) => {
-  const user = c.get('user')
-  if (!user) return c.redirect('/login', 302)
   c.header('Cache-Control', 'private, no-store')
   const db = c.get('db')
-  const own = scopedTo(db, user.id).own()
+  const own = scopedTo(db, currentUser(c).id).own()
   const editionId = c.req.param('editionId')
-  const [e, visits] = await Promise.all([
-    getEditionDetail(db, editionId, 1),
+  const [ref, visits] = await Promise.all([
+    getEditionRef(db, editionId),
     own.marketVisitsOf(editionId),
   ])
-  if (!e) return editionNotFound(c)
+  if (!ref) return editionNotFound(c)
   const f = formOf(await c.req.parseBody(), marketVisitFields)
   const v = parseMarketVisit(f, { today: todayJst() })
   let errors: string[]
   if (!v.ok) errors = v.errors
   else if (visits.some((x) => x.visitedOn === v.value.visitedOn)) errors = [VISIT_DUPLICATE]
+  else if (visits.length >= VISITS_PER_EDITION) {
+    errors = [`この開催回の来場は ${VISITS_PER_EDITION} 件までです。`]
+  }
   // 確かめた後の二重登録（二度押しなど）は UNIQUE 違反で false
-  else if (!(await own.addMarketVisit(e.id, v.value))) errors = [VISIT_DUPLICATE]
-  else return c.redirect(`/markets/${encodeURIComponent(e.id)}`, 302)
+  else if (!(await own.addMarketVisit(ref.id, v.value))) errors = [VISIT_DUPLICATE]
+  else return c.redirect(`/markets/${encodeURIComponent(ref.id)}`, 302)
+  const e = await getEditionDetail(db, ref.id, 1)
+  if (!e) return editionNotFound(c)
   return c.html(editionPage(e, 1, { visits, values: f, errors }), 400)
 })
 
 // 来場の削除（確認なし。進行ログの削除と同じ）。他人の id・無い id・別の開催回の来場は 404
 ui.post('/markets/:editionId/visits/:visitId/delete', async (c) => {
-  const user = c.get('user')
-  if (!user) return c.redirect('/login', 302)
   c.header('Cache-Control', 'private, no-store')
   const editionId = c.req.param('editionId')
-  const own = scopedTo(c.get('db'), user.id).own()
+  const own = scopedTo(c.get('db'), currentUser(c).id).own()
   if (!(await own.deleteMarketVisit(editionId, c.req.param('visitId')))) {
     return editionNotFound(c)
   }
