@@ -18,6 +18,7 @@ import {
   getWork,
   listGenres,
   listMarkets,
+  listRoomVenues,
   listWorks,
   orgBooths,
   type WorkListItem,
@@ -49,6 +50,7 @@ import {
   type EditionVisits,
   MarketsList,
   OrgDetail,
+  RoomVenueList,
   VenueDetail,
   WorkDetail,
   WorkTicket,
@@ -144,7 +146,11 @@ const WorksList = ({
     <p class="note">
       <a href="/markets">出店イベント ›</a>
     </p>
-    {kind === 'room' ? <p class="note">都道府県 → 店舗の順で探す機能は準備中です。</p> : null}
+    {kind === 'room' ? (
+      <p class="note">
+        <a href="/rooms">店舗から探す ›</a>
+      </p>
+    ) : null}
     <div class="list">
       {items.length ? (
         items.map((w) => (
@@ -241,6 +247,19 @@ ui.get('/works', async (c) => {
           images={masterImagesOn(c.env.MASTER_IMAGES)}
         />
       }
+    />,
+  )
+})
+
+// ルーム型の店舗一覧。クエリパラメータは取らない
+ui.get('/rooms', async (c) => {
+  const { items, truncated } = await listRoomVenues(c.get('db'), todayJst())
+  return c.html(
+    <Layout
+      title="ルーム型の店舗"
+      tab="works"
+      single
+      left={<RoomVenueList items={items} truncated={truncated} loggedIn={!!c.get('user')} />}
     />,
   )
 })

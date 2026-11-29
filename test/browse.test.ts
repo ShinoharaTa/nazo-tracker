@@ -129,7 +129,7 @@ describe('GET /works', () => {
 
   it('?kind=room に開発フェーズ名（P10）が出ない', async () => {
     const h = await html('/works?kind=room')
-    expect(h).toContain('都道府県 → 店舗の順で探す機能は準備中です。')
+    expect(h).toContain('href="/rooms"')
     expect(h).not.toContain('（P10）')
   })
 

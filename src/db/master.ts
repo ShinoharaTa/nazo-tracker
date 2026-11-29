@@ -1,7 +1,21 @@
 // マスタ（作品・団体・会場・販売先・回・出店）の読み取り。全ユーザー共有なので scopedTo を通さない。
 // 記録系テーブル（scripts/check-scoped.mjs の禁止語）はここから import しない。
 
-import { and, asc, desc, eq, exists, gt, inArray, isNull, ne, or, type SQL, sql } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  exists,
+  gt,
+  gte,
+  inArray,
+  isNull,
+  ne,
+  or,
+  type SQL,
+  sql,
+} from 'drizzle-orm'
 import { alias, type SQLiteColumn } from 'drizzle-orm/sqlite-core'
 import type { ImageSource } from '../lib/image-url'
 import { norm } from '../lib/norm'
@@ -480,6 +494,42 @@ export const getVenue = async (db: Db, id: string): Promise<Resolved<VenueDetail
       runs,
     },
   }
+}
+
+// ルーム型の店舗一覧（/rooms）の上限。超えたら切って truncated: true
+export const ROOM_VENUES_LIMIT = 300
+
+export type RoomVenue = { id: string; name: string; prefecture: string | null; works: number }
+
+// いま遊べるルーム型の作品がある会場（= 店舗）。公演の回で、終了日が無いか今日（JST）以降。
+// 常設かどうかは問わない。works は作品の数（同じ作品の回が複数あっても 1）。ビュー v_room_by_venue の代わり
+export const listRoomVenues = async (
+  db: Db,
+  today: string,
+): Promise<{ items: RoomVenue[]; truncated: boolean }> => {
+  const rows = await db
+    .select({
+      id: venue.id,
+      name: venue.name,
+      prefecture: venue.prefecture,
+      works: sql<number>`COUNT(DISTINCT ${work.id})`,
+    })
+    .from(run)
+    .innerJoin(work, eq(work.id, run.workId))
+    .innerJoin(venue, eq(venue.id, run.venueId))
+    .where(
+      and(
+        eq(run.channel, 'performance'),
+        eq(work.kind, 'room'),
+        isNull(work.mergedIntoId),
+        isNull(venue.mergedIntoId),
+        or(isNull(run.endOn), gte(run.endOn, today)),
+      ),
+    )
+    .groupBy(venue.id)
+    .orderBy(asc(venue.nameNorm), asc(venue.id))
+    .limit(ROOM_VENUES_LIMIT + 1)
+  return { items: rows.slice(0, ROOM_VENUES_LIMIT), truncated: rows.length > ROOM_VENUES_LIMIT }
 }
 
 export type GenreRow = { id: string; label: string }
