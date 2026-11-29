@@ -162,6 +162,44 @@ describe('会場', () => {
     expect(await count('venue', 'name_norm = ?', 'nazobase')).toBe(1)
   })
 
+  it('同名扱いになる例・ならない例（norm() 後の一致）', async () => {
+    // [既存, 新しく作る名前, 同名か]
+    const cases: [string, string, boolean][] = [
+      ['ROOM 2025', 'ROOM', true],
+      ['NAZO+', 'NAZO', true],
+      ['謎ハウス 池袋店', '【閉店】謎ハウス 池袋店', true],
+      ['謎ハウス 池袋店', '謎ハウス 秋葉原店', false],
+      ['謎ハウス 秋葉原店', '東京密室 秋葉原店', false],
+      ['謎ハウス 2号店', '謎ハウス 1号店', false],
+    ]
+    for (const [existing, name, same] of cases) {
+      await insertVenue(env, { name: existing })
+      const res = await post('/admin/venues/new', { name }, owner.cookie)
+      expect(res.status, `${existing} / ${name}`).toBe(same ? 400 : 302)
+      if (same) expect(await res.text()).toContain(`同じ名前の会場があります（${existing}）。`)
+    }
+  })
+
+  it('エラー文の既存の名前はエスケープされる', async () => {
+    await insertVenue(env, { name: '<b>謎&"会場</b>' })
+    const res = await post('/admin/venues/new', { name: '<b>謎&"会場</b>' }, owner.cookie)
+    expect(res.status).toBe(400)
+    const html = await res.text()
+    expect(html).toContain('同じ名前の会場があります（&lt;b&gt;謎&amp;&quot;会場&lt;/b&gt;）。')
+    expect(html).not.toContain('<b>謎')
+  })
+
+  it('同名 2 件は統合でき、その後は同名の新規作成が 400', async () => {
+    const a = await insertVenue(env, { name: '同名統合テスト会場' })
+    const b = await insertVenue(env, { name: '同名統合テスト会場' })
+    const res = await post(`/admin/venues/${a}/merge`, { into: b, confirm: 'yes' }, owner.cookie)
+    expect(res.status).toBe(302)
+    expect(res.headers.get('location')).toBe(`/admin/venues/${b}?merged=1`)
+    const again = await post('/admin/venues/new', { name: '同名統合テスト会場' }, owner.cookie)
+    expect(again.status).toBe(400)
+    expect(await again.text()).toContain('同じ名前の会場があります（同名統合テスト会場）。')
+  })
+
   it('統合済みの会場と同名は作れる', async () => {
     const into = await insertVenue(env, { name: '同名統合先' })
     await insertVenue(env, { name: '同名統合元', mergedIntoId: into })

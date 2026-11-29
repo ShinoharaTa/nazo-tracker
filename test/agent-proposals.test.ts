@@ -400,6 +400,17 @@ describe('POST /api/agent/proposals の書き込み', () => {
     ).toEqual({ status: 409, body: { error: 'duplicate_venue', venue_id: venueId } })
   })
 
+  it('同名の会場ができた後の同じ提案は duplicate_pending より duplicate_venue が先', async () => {
+    const name = `先に提案した店舗 ${uniq()}`
+    const body = { kind: 'create', target_table: 'venue', fields: [f('venue.name', name)] }
+    expect((await post('/api/agent/proposals', body)).status).toBe(201)
+    const venueId = await insertVenue(env, { name })
+    expect(await post('/api/agent/proposals', body)).toEqual({
+      status: 409,
+      body: { error: 'duplicate_venue', venue_id: venueId },
+    })
+  })
+
   it('会場の update: 名前を変えなければ同名が他にあっても通り、既存と同じ名前に変えると 400', async () => {
     const name = `同名の店舗 ${uniq()}`
     await insertVenue(env, { name })
