@@ -1725,10 +1725,14 @@ a.meta,
 .work-friends ul {
   padding: 0;
   list-style: none;
-  margin-top: 4px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+}
+/* 13px のリンクはタップの高さを padding-block で取る（a.mcap と同じ。行どうしで重ならないよう inline-block）。
+   :not(.btn) は .card a:not(.btn) と詳細度を揃えるため */
+.work-friends a:not(.btn) {
+  display: inline-block;
+  padding-block: 6px;
 }
 /* 押すと沈む・保存直後の蛍光ペン・ステータスのハンコ */
 .btn,

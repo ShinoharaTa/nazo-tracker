@@ -237,17 +237,18 @@ ui.get('/works/:id', async (c) => {
   const user = c.get('user')
   const scoped = user ? scopedTo(db, user.id) : null
   const repo = scoped ? scoped.own() : null
-  const mine = repo
-    ? await Promise.all([repo.isWished(r.found.id), repo.attemptsOfWork(r.found.id)]).then(
-        ([wished, attempts]) => ({ wished, attempts }),
-      )
-    : null
-  // 「うちフレンド n 人」。未ログインは引かない（応答は今までと同じで共有キャッシュに載る）
-  const friends = scoped ? await scoped.friendsPlayed(r.found.id) : null
-  const counts = (await countsFor(db, [r.found.id])).get(r.found.id) ?? {
-    played: 0,
-    wish: 0,
-  }
+  // 互いに依存しない読み出しはまとめて投げる。
+  // 「うちフレンド n 人」は未ログインでは引かない（応答は今までと同じで共有キャッシュに載る）
+  const [mine, friends, countsMap] = await Promise.all([
+    repo
+      ? Promise.all([repo.isWished(r.found.id), repo.attemptsOfWork(r.found.id)]).then(
+          ([wished, attempts]) => ({ wished, attempts }),
+        )
+      : null,
+    scoped ? scoped.friendsPlayed(r.found.id) : null,
+    countsFor(db, [r.found.id]),
+  ])
+  const counts = countsMap.get(r.found.id) ?? { played: 0, wish: 0 }
   // ログイン中は本人の記録を含むので共有キャッシュに載せない
   if (user) c.header('Cache-Control', 'private, no-store')
   return c.html(

@@ -15,11 +15,11 @@ import { type ShownImage, shownImage } from '../lib/image-url'
 import { Empty, Menu, MenuItem, Ticket, TopBar } from './components'
 import {
   type AttemptStatus,
-  attemptStatusLabels,
   countLabel,
   organizationAliasKindLabels,
   runChannelLabels,
   statusLabel,
+  type WorkKind,
   workAliasKindLabels,
   workKindLabels,
 } from './labels'
@@ -238,12 +238,13 @@ export type WorkMine = {
 } | null
 
 // 作品ページの匿名人数。0 の .num は出さず、両方 0 なら「まだ記録はありません」
-const WorkNums = ({ counts }: { counts: WorkCounts }) => {
+// （プレイ済みのフレンドがいれば、その行と矛盾するので出さない）
+const WorkNums = ({ counts, hasFriends }: { counts: WorkCounts; hasFriends: boolean }) => {
   const nums = [
     { label: 'プレイ済み', value: countLabel(counts.played) },
     { label: 'マイリスト', value: countLabel(counts.wish) },
   ].filter((n) => n.value !== null)
-  if (!nums.length) return <p class="note">まだ記録はありません</p>
+  if (!nums.length) return hasFriends ? null : <p class="note">まだ記録はありません</p>
   return <p class="work-nums">{nums.map((n) => `${n.label} ${n.value}`).join(' · ')}</p>
 }
 
@@ -251,18 +252,27 @@ const WorkNums = ({ counts }: { counts: WorkCounts }) => {
 export const FRIENDS_SHOWN = 20
 
 // 「うちフレンド n 人」（匿名人数の下の別行）。null（未ログイン）と 0 人は何も出さない。
-// list のときは「表示名 — クリア / 失敗」を最大 FRIENDS_SHOWN 人。href は作品ページへのリンク（記録詳細は人数だけ）
+// 匿名人数 played（オプトアウトした人を数えない）を超えるときは「うち」と書けないので「フレンド n 人がプレイ済み」。
+// list のときは「表示名 — 結果」を最大 FRIENDS_SHOWN 人（結果の語は作品の形式で statusLabel と同じ）。
+// href は作品ページへのリンク（記録詳細は人数だけ）
 export const WorkFriends = ({
   friends,
+  played,
+  kind,
   list,
   href,
 }: {
   friends: FriendPlayed[] | null
+  played: number
+  kind: WorkKind | null
   list?: boolean
   href?: string
 }) => {
   if (!friends?.length) return null
-  const label = `うちフレンド ${friends.length} 人`
+  const label =
+    friends.length <= played
+      ? `うちフレンド ${friends.length} 人`
+      : `フレンド ${friends.length} 人がプレイ済み`
   const rest = friends.length - FRIENDS_SHOWN
   return (
     <div class="work-friends">
@@ -271,7 +281,7 @@ export const WorkFriends = ({
         <ul>
           {friends.slice(0, FRIENDS_SHOWN).map((f) => (
             <li>
-              <a href={`/friends/${f.userId}`}>{f.displayName}</a> — {attemptStatusLabels[f.result]}
+              <a href={`/friends/${f.userId}`}>{f.displayName}</a> — {statusLabel(f.result, kind)}
             </li>
           ))}
           {rest > 0 ? <li>ほか {rest} 人</li> : null}
@@ -334,8 +344,8 @@ export const WorkDetail = ({
             {w.title}
           </span>
         </div>
-        <WorkNums counts={counts} />
-        <WorkFriends friends={friends} list />
+        <WorkNums counts={counts} hasFriends={!!friends?.length} />
+        <WorkFriends friends={friends} played={counts.played} kind={w.kind} list />
       </div>
       <div class="sect">
         {/* 未ログインは /login へ（next は作らない） */}

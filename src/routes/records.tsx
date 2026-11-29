@@ -3,6 +3,7 @@
 
 import { type Context, Hono } from 'hono'
 import { currentUser, requireUser } from '../auth/middleware'
+import { countsFor } from '../db/counts'
 import { getRunById, getWork, listGenres, listWorks, type WorkDetailData } from '../db/master'
 import { type OwnAttempt, scopedTo } from '../db/scoped'
 import type { AppEnv } from '../env'
@@ -220,12 +221,17 @@ const detailPage = async (
     statusErrors,
   }: { created?: boolean; saved?: boolean; statusValues?: Form; statusErrors?: string[] } = {},
 ) => {
-  const genres = a.genreIds.length
-    ? (await listGenres(c.get('db'), { includeIds: a.genreIds })).filter((g) =>
-        a.genreIds.includes(g.id),
-      )
-    : []
-  const friends = await scopedTo(c.get('db'), currentUser(c).id).friendsPlayed(a.workId)
+  const db = c.get('db')
+  // 互いに依存しない読み出しはまとめて投げる（「うちフレンド n 人」の語は匿名人数と比べて決める）
+  const [genres, friends, counts] = await Promise.all([
+    a.genreIds.length
+      ? listGenres(db, { includeIds: a.genreIds }).then((rows) =>
+          rows.filter((g) => a.genreIds.includes(g.id)),
+        )
+      : [],
+    scopedTo(db, currentUser(c).id).friendsPlayed(a.workId),
+    countsFor(db, [a.workId]),
+  ])
   return (
     <Layout
       title={a.work.title}
@@ -236,6 +242,7 @@ const detailPage = async (
           a={a}
           genres={genres}
           friends={friends}
+          played={counts.get(a.workId)?.played ?? 0}
           created={created}
           saved={saved}
           statusValues={statusValues}

@@ -199,7 +199,7 @@ const Detail = () => {
       </div>
       {w.friends.length ? (
         <div class="sect">
-          <WorkFriends friends={w.friends} href="/_ui" />
+          <WorkFriends friends={w.friends} played={w.played} kind={w.kind} href="/_ui" />
         </div>
       ) : null}
       <div class="sect">
@@ -335,7 +335,7 @@ const Parts = () => (
     </div>
     <div class="sect">
       <h2>部品: WorkFriends（作品ページ）</h2>
-      <WorkFriends friends={works[0].friends} list />
+      <WorkFriends friends={works[0].friends} played={works[0].played} kind={works[0].kind} list />
     </div>
     <div class="sect">
       <h2>部品: Empty</h2>

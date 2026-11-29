@@ -29,7 +29,8 @@ const forbidden = new Set([
   'vAttemptEnriched',
   'vFriendAttempt',
 ])
-// フレンドの射影は asFriendOf だけが読む。許可リスト（counts.ts など）でも import させない
+// フレンドの射影は src/db/scoped.ts の 2 口（asFriendOf の listAttempts と scopedTo().friendsPlayed）だけが読む。
+// 許可リスト（counts.ts など）でも import させない
 const friendOnly = new Set(['vFriendAttempt'])
 // 生 SQL で読み書きさせない表名・ビュー名（forbidden の各テーブルの SQL 上の名前）
 const forbiddenSql = [
@@ -165,7 +166,10 @@ for (const file of walk(join(root, 'src'))) {
     if (rel !== 'src/db/scoped.ts') {
       const hit = names.filter((n) => friendOnly.has(n))
       if (rawFriendSqlRe.test(src)) hit.push('生 SQL の v_friend_attempt')
-      if (hit.length > 0) violations.push(`${rel}: ${hit.join(', ')}（asFriendOf だけが読む）`)
+      if (hit.length > 0)
+        violations.push(
+          `${rel}: ${hit.join(', ')}（scoped.ts の listAttempts / friendsPlayed だけが読む）`,
+        )
     }
   }
   if (!spoilerAllowed.has(rel)) {

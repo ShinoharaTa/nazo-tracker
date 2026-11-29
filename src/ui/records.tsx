@@ -489,6 +489,7 @@ export const RecordDetail = ({
   a,
   genres,
   friends,
+  played,
   created,
   saved,
   statusValues,
@@ -496,8 +497,9 @@ export const RecordDetail = ({
 }: {
   a: OwnAttempt
   genres: GenreRow[]
-  // その作品をプレイ済みのフレンド（人数の 1 行だけ出し、作品ページへリンクする）
+  // その作品をプレイ済みのフレンド（人数の 1 行だけ出し、作品ページへリンクする）と、作品の匿名人数（プレイ済み）
   friends: FriendPlayed[]
+  played: number
   created?: boolean
   saved?: boolean
   statusValues: Form
@@ -642,7 +644,12 @@ export const RecordDetail = ({
       </div>
       {friends.length ? (
         <div class="sect">
-          <WorkFriends friends={friends} href={`/works/${a.workId}`} />
+          <WorkFriends
+            friends={friends}
+            played={played}
+            kind={a.work.kind}
+            href={`/works/${a.workId}`}
+          />
         </div>
       ) : null}
       <div class="sect">
