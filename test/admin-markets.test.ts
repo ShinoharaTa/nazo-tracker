@@ -640,3 +640,69 @@ describe('開催回', () => {
     expect([...pos].sort((a, b) => a - b)).toEqual(pos)
   })
 })
+
+// 描画されたフォームの送信先に POST する（ルートの文字列を直接書かず、画面から送れることを確かめる）
+describe('フォームの送信先', () => {
+  // ページの POST フォームはちょうど 1 つ。その action
+  const actionOf = (html: string): string => {
+    const actions = [...html.matchAll(/<form method="post" action="([^"]+)"/g)].map((m) => m[1])
+    expect(actions).toHaveLength(1)
+    return actions[0]
+  }
+
+  const pageOf = async (path: string) => {
+    const res = await get(path, owner.cookie)
+    expect(res.status).toBe(200)
+    return res.text()
+  }
+
+  it('マーケットの作成フォームから作れる', async () => {
+    const action = actionOf(await pageOf('/admin/markets/new'))
+    const res = await post(action, { name: '送信先マーケット作成' }, owner.cookie)
+    expect(res.status).toBe(302)
+    expect(await count('market', 'name = ?', '送信先マーケット作成')).toBe(1)
+  })
+
+  it('マーケットの編集フォームから更新できる', async () => {
+    const id = await insertMarket(env, { name: '送信先マーケット更新' })
+    const action = actionOf(await pageOf(`/admin/markets/${id}`))
+    const res = await post(action, { name: '送信先マーケット更新（改）' }, owner.cookie)
+    expect(res.status).toBe(302)
+    expect(res.headers.get('location')).toBe(`/admin/markets/${id}?saved=1`)
+    expect(await count('market', 'id = ? AND name = ?', id, '送信先マーケット更新（改）')).toBe(1)
+  })
+
+  it('開催回の作成フォームから作れる（最初の表示・検証エラー後の再表示の両方）', async () => {
+    const marketId = await insertMarket(env, { name: '送信先開催回マーケット' })
+    // マーケットの編集ページの「＋ 開催回を追加」から作成フォームを開く
+    const link = /href="([^"]*\/editions\/new)"/.exec(await pageOf(`/admin/markets/${marketId}`))
+    expect(link?.[1]).toBe(`/admin/markets/${marketId}/editions/new`)
+    const action = actionOf(await pageOf(link?.[1] ?? ''))
+    const first = await post(action, { label: '送信先の回 1' }, owner.cookie)
+    expect(first.status).toBe(302)
+    expect(
+      await count('market_edition', 'market_id = ? AND label = ?', marketId, '送信先の回 1'),
+    ).toBe(1)
+
+    const invalid = await post(action, { label: '' }, owner.cookie)
+    expect(invalid.status).toBe(400)
+    const retry = actionOf(await invalid.text())
+    const second = await post(retry, { label: '送信先の回 2' }, owner.cookie)
+    expect(second.status).toBe(302)
+    expect(
+      await count('market_edition', 'market_id = ? AND label = ?', marketId, '送信先の回 2'),
+    ).toBe(1)
+  })
+
+  it('開催回の編集フォームから更新できる', async () => {
+    const marketId = await insertMarket(env, { name: '送信先開催回更新マーケット' })
+    const id = await insertEdition(env, { marketId, label: '送信先の更新回' })
+    const action = actionOf(await pageOf(`/admin/editions/${id}`))
+    const res = await post(action, { label: '送信先の更新回（改）' }, owner.cookie)
+    expect(res.status).toBe(302)
+    expect(res.headers.get('location')).toBe(`/admin/editions/${id}?saved=1`)
+    expect(await count('market_edition', 'id = ? AND label = ?', id, '送信先の更新回（改）')).toBe(
+      1,
+    )
+  })
+})
