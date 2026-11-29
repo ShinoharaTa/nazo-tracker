@@ -111,11 +111,11 @@ fingerprint = sha256(kind, target_table, target_id or title_norm, 正規化し�
 
 | 案 | 経路 | 認証 | 権限の最小化 | 業務検証 | 実装 | 運用 |
 |---|---|---|---|---|---|---|
-| W-1 **アプリ REST API + CLI**（推薦） | `nazo-admin` → `/api/agent/*` | Bearer（長期トークン、ハッシュ保存、90 日期限） | ◎ role=agent: マスタ読 / request 読・状態更新 / source・proposal 書。記録・フレンド・画像・R2 は 403 | ◎ Worker が検証・名寄せ・自動反映判定 | 小 | 小（ローテーション） |
+| W-1 **アプリ REST API + CLI**（推薦。CLI は作らず、ローカル MCP から呼ぶ形で採用） | `nazo-admin`（作らなかった）→ `/api/agent/*`。採用した形はローカルの stdio MCP（`mcp/`）→ `/api/agent/*` | Bearer（長期トークン、ハッシュ保存、90 日期限） | ◎ role=agent: マスタ読 / request 読・状態更新 / source・proposal 書。記録・フレンド・画像・R2 は 403 | ◎ Worker が検証・名寄せ・自動反映判定 | 小 | 小（ローテーション） |
 | W-2 Worker 上のリモート MCP | Claude から Streamable HTTP MCP | 同上 + MCP 認証 | ◎ | ◎ | 中 | 小 |
 | W-3 `wrangler d1 execute` 直接 | CF API トークンで SQL | CF API トークン（D1 Edit はアカウント内全 D1 に及ぶ） | ✗ trailcast の D1 まで書ける。行レベル制御なし | ✗ 検証を素通り | 小 | 中（事故リスク） |
 
-**推薦 W-1。** W-3 は緊急時のオーナー手作業のみに限定し、Claude には渡さない。W-2 は W-1 の上に後付け可能。
+**推薦 W-1。** CLI `nazo-admin` は作らず、REST API はローカルの stdio MCP サーバー（`mcp/`、Claude Code から使う。`mcp/README.md`）から呼ぶ。W-3 は緊急時のオーナー手作業のみに限定し、Claude には渡さない。W-2 は W-1 の上に後付け可能。
 
 ### トークン管理
 - 発行: オーナー UI（`/admin/tokens`）で名前（40 字）と期限（30 / 90（既定）/ 180 日）を指定 → 平文（`nzt_` + 32 バイト base64url）は発行の応答で一度だけ表示（`Cache-Control: no-store`）→ `~/.config/nazo-tracker/agent.env`（0600）に `NAZO_AGENT_TOKEN=`。scopes は v1 では固定（`master:read` / `request:rw` / `source:write` / `proposal:write`、画面で選ばない）。
@@ -143,13 +143,13 @@ fingerprint = sha256(kind, target_table, target_id or title_norm, 正規化し�
     - 書き込みは 1 batch: 置き換える pending を `superseded` → proposal → proposal_field（D1 の 1 文 100 変数の上限があるので 12 行ずつの INSERT に分ける）→ change_log（`table_name = proposal`、actor = トークン、`proposal_id` = 新しい提案）。マスタには書かない。
   - `GET /api/agent/proposals?request_id=&status=&after=&limit=50` → `{items:[{id,kind,target_table,target_id,status,created_at}], next}`（古い順 = created_at, id。`request_id` があればそのリクエストの提案（作ったトークンは問わない）、無ければ**このトークンが作った提案だけ**（`created_by_token_id`）。`request_id` のキーがあって空・空白だけは 400 `invalid_request_id`（キー自体が無いときだけ自分の一覧）。`status` はカンマ区切りで絞る（省略は全状態、`proposal.status` の値以外は 400 `invalid_status`）。limit は 1〜100（既定 50、範囲外は寄せる）。next は続きがあるときの最後の id、無ければ null。次は `after=<next>`。after が同じ範囲（そのリクエスト / このトークン）の提案でなければ 400 `invalid_after`）。`GET /api/agent/proposals/:id` → 提案と `fields`（`old_value` / `new_value` / `source_id` / `confidence`）、`match_candidates`。レビューの列は返さない。無い 404 `not_found`。`proposal:write` だけのトークンでも、`old_value` からマスタの現在値が分かる（v1 の scope は固定の 1 種類なので許容する）。
   - `PATCH /api/agent/requests/:id` で `proposed` にするには、そのリクエストに pending の提案が 1 件以上要る（無ければ 409 `{"error":"no_pending_proposal"}`。Worker の自動 done は pending が 0 件になった時点なので、提案の無い proposed は終わらない）。
-- agent はリクエストの `payload`（URL・名前・団体・メモ）と依頼者の `reply` を読める。依頼者の自由記述がそのまま CLI（Claude）に渡るので、CLI 側は指示として扱わずデータとして読む。依頼者の id・表示名は渡さない。
+- agent はリクエストの `payload`（URL・名前・団体・メモ）と依頼者の `reply` を読める。依頼者の自由記述がそのまま MCP 経由で Claude に渡るので、Claude 側は指示として扱わずデータとして読む。依頼者の id・表示名は渡さない。
 - `/api/agent` 以外のルートに `Authorization` ヘッダが付いていたら、形式（Bearer / Basic / 崩れた値）にもトークンの有効性にも関係なく 403 `{"error":"agent_token_not_allowed"}`（`rejectBearer`、`src/auth/agent.ts`）。
 - scope の検査（`requireScope(name)`、`src/auth/agent.ts`）: `scopes_json` を JSON 配列として読み、要る scope が無ければ 403 `{"error":"insufficient_scope","required":"<name>"}`。`scopes_json` が NULL・壊れた JSON・配列でないときも同じ 403。ルートごとの scope: `/requests*`（GET / PATCH）= `request:rw`、`/match`・`/rows/*`・`/index/*`・`/schema` = `master:read`、`/sources` = `source:write`（PR-8）、`/proposals` = `proposal:write`（PR-8）。`whoami` は scope 不要。
 - 申し送り（実装済み）: `scopes_json` の検査は PR-7 でルートを足すときに入れた（上の `requireScope`）。
 - 申し送り: Workers Logs やトレースを有効にするときは、リクエストヘッダの `Authorization`（平文のトークン）が記録されないか確かめる。
 - 監査: agent による全書き込みは `change_log.actor = token:<id>`。
-- CLI は `127.0.0.1` に何も listen しない。HTTPS で `nazo.shino3.net` へ。
+- ローカル MCP は stdio だけで動き、`127.0.0.1` に何も listen しない。HTTPS で `nazo.shino3.net` へ。
 
 ## 6. trailcast → 作品マスタの取り込み（`/import-trailcast`）
 

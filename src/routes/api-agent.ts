@@ -109,7 +109,7 @@ apiAgent.use('*', async (c, next) => {
   await next()
 })
 
-// CLI の疎通確認
+// ローカル MCP（mcp/ の whoami）の疎通確認
 apiAgent.get('/whoami', (c) => {
   const t = currentAgent(c)
   return c.json({ token_id: t.id, name: t.name, expires_at: t.expiresAt })

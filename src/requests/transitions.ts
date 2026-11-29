@@ -23,7 +23,7 @@ export const canTransition = (
         return true
       }
       if ((to === 'needs_info' || to === 'done') && !closed.includes(from)) return true
-      // CLI が途中で止まったときの戻し
+      // agent（Claude）が途中で止まったときの戻し
       return from === 'processing' && to === 'triaged'
     case 'agent':
       if ((from === 'open' || from === 'triaged') && to === 'processing') return true

@@ -957,7 +957,7 @@ export const agentIndexTables = ['work', 'organization', 'venue'] as const
 export type AgentIndexTable = (typeof agentIndexTables)[number]
 export type AgentIndexPart = 'name' | 'alias'
 
-// 名寄せ用の軽い一覧（CLI がローカルで類似度を計算する）。未統合だけ、id 昇順で after より後を limit 件。
+// 名寄せ用の軽い一覧（ローカル MCP の search_master が手元で近い名前を探す）。未統合だけ、id 昇順で after より後を limit 件。
 // next は続きがあるときの最後の id。alias は未統合の作品・団体に付いた別名
 export const listAgentIndex = async (
   db: Db,
