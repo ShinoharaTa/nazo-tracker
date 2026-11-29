@@ -225,3 +225,40 @@ export const insertRun = async (
   })
   return id
 }
+
+export const insertMarket = async (
+  env: Env,
+  m: { name: string; siteUrl?: string },
+): Promise<string> => {
+  const id = ulid()
+  await insert(env, 'market', { id, name: m.name, name_norm: norm(m.name), site_url: m.siteUrl })
+  return id
+}
+
+export const insertEdition = async (
+  env: Env,
+  e: {
+    marketId: string
+    label: string
+    startOn?: string
+    endOn?: string
+    venueId?: string
+    escapeIdUrl?: string
+    sourceUrl?: string
+    externalKey?: string
+  },
+): Promise<string> => {
+  const id = ulid()
+  await insert(env, 'market_edition', {
+    id,
+    market_id: e.marketId,
+    label: e.label,
+    start_on: e.startOn,
+    end_on: e.endOn,
+    venue_id: e.venueId,
+    escape_id_url: e.escapeIdUrl,
+    source_url: e.sourceUrl,
+    external_key: e.externalKey,
+  })
+  return id
+}

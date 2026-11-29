@@ -4,9 +4,12 @@
 
 import type { Db } from '../db/client'
 import {
+  editionEscapeUrlTaken,
+  editionExternalKeyTaken,
   isLiveOrg,
   isLiveVenue,
   liveOrgImageBlocked,
+  marketNameNormTaken,
   orgAliasNormTaken,
   orgUniqueTaken,
   runEscapeUrlTaken,
@@ -62,6 +65,9 @@ const ADDRESS_MAX = 200
 const PLAYERS_MAX = 99
 const MINUTES_MAX = 6000
 const PRICE_MAX = 999999
+const MARKET_NAME_MAX = 100
+const EDITION_LABEL_MAX = 60
+const EXTERNAL_KEY_MAX = 40
 
 // url() のあと query/hash 除去・末尾 / 付与（host は url() で小文字）。re に合わなければ msg
 const escapeUrl =
@@ -293,6 +299,83 @@ export const validateShop = async (db: Db, f: Form, selfId?: string) => {
     kind: kind ?? shopKinds[0],
     url: shopUrl,
     organizationId,
+  })
+}
+
+// ---------------------------------------------------------------------------
+// market / market_edition（出店。削除はしない。market_id はフォームに出さず URL から）
+// ---------------------------------------------------------------------------
+
+export const marketFields = ['name', 'site_url'] as const
+
+export type MarketInput = {
+  name: string
+  siteUrl: string | null
+}
+
+export const validateMarket = async (db: Db, f: Form, selfId?: string) => {
+  const errors: string[] = []
+  const name = field(errors, '名前', f.name, str(MARKET_NAME_MAX), true)
+  const siteUrl = field(errors, '公式サイト', f.site_url, url())
+  if (name && (await marketNameNormTaken(db, norm(name), selfId))) {
+    errors.push('同じ名前があります。')
+  }
+  return done<MarketInput>(errors, { name: name ?? '', siteUrl })
+}
+
+// 外部キー（gamemarket.jp の target_gm=2026a など）。半角英小文字・数字・_・- だけ
+const externalKey = (): Parser<string> => (raw) => {
+  if ([...raw].length > EXTERNAL_KEY_MAX) {
+    return ng(`は ${EXTERNAL_KEY_MAX} 文字以内にしてください。`)
+  }
+  return /^[a-z0-9_-]+$/.test(raw) ? ok(raw) : ng('は半角英小文字・数字・_・- で入力してください。')
+}
+
+export const editionFields = [
+  'label',
+  'start_on',
+  'end_on',
+  'venue_id',
+  'escape_id_url',
+  'source_url',
+  'external_key',
+] as const
+
+export type EditionInput = {
+  label: string
+  startOn: string | null
+  endOn: string | null
+  venueId: string | null
+  escapeIdUrl: string | null
+  sourceUrl: string | null
+  externalKey: string | null
+}
+
+// external_key の重複は同じマーケットの中だけ（UNIQUE(market_id, external_key)）。escape_id_url は全開催回で重複不可
+export const validateEdition = async (db: Db, f: Form, marketId: string, selfId?: string) => {
+  const errors: string[] = []
+  const label = field(errors, 'ラベル', f.label, str(EDITION_LABEL_MAX), true)
+  const startOn = field(errors, '開始日', f.start_on, date())
+  const endOn = field(errors, '終了日', f.end_on, date())
+  const venueId = await refId(errors, '会場', f.venue_id, (id) => isLiveVenue(db, id))
+  const escapeIdUrl = field(errors, 'escape.id の URL', f.escape_id_url, escapeRunUrl())
+  const sourceUrl = field(errors, '出典の URL', f.source_url, url())
+  const key = field(errors, '外部キー', f.external_key, externalKey())
+  if (startOn && endOn && startOn > endOn) errors.push('開始日は終了日より前にしてください。')
+  if (escapeIdUrl && (await editionEscapeUrlTaken(db, escapeIdUrl, selfId))) {
+    errors.push('同じ escape.id URL の開催回があります。')
+  }
+  if (key && (await editionExternalKeyTaken(db, marketId, key, selfId))) {
+    errors.push('このマーケットに同じ外部キーの開催回があります。')
+  }
+  return done<EditionInput>(errors, {
+    label: label ?? '',
+    startOn,
+    endOn,
+    venueId,
+    escapeIdUrl,
+    sourceUrl,
+    externalKey: key,
   })
 }
 
