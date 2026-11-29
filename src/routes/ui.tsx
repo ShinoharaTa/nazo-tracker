@@ -9,7 +9,15 @@ import { clearSessionCookie, type SessionUser } from '../auth/session'
 import type { Db } from '../db/client'
 import { countsFor, type WorkCounts } from '../db/counts'
 import { friendCounts } from '../db/friends'
-import { getOrg, getVenue, getWork, listGenres, listWorks, type WorkListItem } from '../db/master'
+import {
+  getOrg,
+  getVenue,
+  getWork,
+  listGenres,
+  listRoomVenues,
+  listWorks,
+  type WorkListItem,
+} from '../db/master'
 import { countPendingProposals } from '../db/proposals'
 import { countRequests } from '../db/requests'
 import { EXPORT_PART, EXPORT_WISHLIST_LIMIT, type OwnRepo, scopedTo } from '../db/scoped'
@@ -28,7 +36,7 @@ import { computeStats, defaultView, wishlistOldestDays } from '../lib/stats'
 import { nowIso, todayJst } from '../lib/time'
 import { Empty, Field, Menu, MenuItem, Pager, SearchIcon, Switch, TopBar } from '../ui/components'
 import { DataPolicy, Document, Layout } from '../ui/Layout'
-import { OrgDetail, VenueDetail, WorkDetail, WorkTicket } from '../ui/master'
+import { OrgDetail, RoomVenueList, VenueDetail, WorkDetail, WorkTicket } from '../ui/master'
 import { RequestNewWorkLink } from '../ui/requests'
 import { StatsPage } from '../ui/stats'
 
@@ -114,7 +122,11 @@ const WorksList = ({
         )
       })}
     </nav>
-    {kind === 'room' ? <p class="note">都道府県 → 店舗の順で探す機能は準備中です。</p> : null}
+    {kind === 'room' ? (
+      <p class="note">
+        <a href="/rooms">店舗から探す ›</a>
+      </p>
+    ) : null}
     <div class="list">
       {items.length ? (
         items.map((w) => (
@@ -211,6 +223,18 @@ ui.get('/works', async (c) => {
           images={masterImagesOn(c.env.MASTER_IMAGES)}
         />
       }
+    />,
+  )
+})
+
+// ルーム型の店舗一覧。クエリパラメータは取らない
+ui.get('/rooms', async (c) => {
+  const { items, truncated } = await listRoomVenues(c.get('db'), todayJst())
+  return c.html(
+    <Layout
+      title="ルーム型の店舗"
+      tab="works"
+      left={<RoomVenueList items={items} truncated={truncated} loggedIn={!!c.get('user')} />}
     />,
   )
 })

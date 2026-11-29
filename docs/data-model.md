@@ -128,7 +128,7 @@ CHECK: `channel='sale' → shop_id NOT NULL`、`channel = 'performance' OR venue
 
 run は削除しない（P2 は作成・編集のみ。`attempt.run_id` から参照されるため）。例外は自動反映の 7 日以内の取り消し（`POST /admin/proposals/:id/revert`）だけで、作った run・work を物理削除する。あとから記録・別名・別の回などが付いていれば FK 違反で batch ごと失敗し、取り消せない（統合で直す）。
 
-**ルーム型・常設**: `work.kind='room'` + `run(channel='performance', venue_id=店舗, start_on NULL 可, end_on NULL, is_permanent=1)`。一覧ビュー `v_room_by_venue`: venue(prefecture, name) ⋈ run(is_permanent=1 AND (end_on IS NULL OR end_on >= date('now'))) ⋈ work(kind='room')。都道府県 → 店舗 → 作品で並べる。
+**ルーム型・常設**: `work.kind='room'` + `run(channel='performance', venue_id=店舗, start_on NULL 可, end_on NULL, is_permanent=1)`。店舗一覧（`/rooms`）は `src/db/master.ts` の `listRoomVenues(db, today)`: venue ⋈ run(channel='performance' AND (end_on IS NULL OR end_on >= 今日（JST）)) ⋈ work(kind='room')。統合済みの作品・会場は除く。常設に限らない（期間限定のルーム型も出す。`is_permanent` は表示だけ）。会場ごとに作品数（`COUNT(DISTINCT work.id)`）を数え、`name_norm` 順で最大 300 件。都道府県（`src/lib/prefectures.ts` の順、未設定は最後）へのまとめは画面側。ビュー `v_room_by_venue` は作らない（`date('now')` が UTC で、画面の今日とずれるため）。都道府県 → 店舗 → 作品で並べ、作品は会場ページで見る。
 
 ### work.kind の決め方
 escape.id は謎解きの「枠（チケット）」を売る場で、作品の形式（ルーム型か等）を信頼できる形では区別していない前提とする。`work.kind` は提案時に Claude が説明文・公式サイトから**推定して confidence 付きで提示**し、オーナーが承認時に確定する。escape.id の `type`・表示ラベルは `run.escape_type_raw` に生値で残すだけで、自動変換表は持たない。

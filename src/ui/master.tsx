@@ -5,12 +5,14 @@ import type { Child } from 'hono/jsx'
 import type { WorkCounts } from '../db/counts'
 import type {
   OrgDetailData,
+  RoomVenue,
   RunRow,
   VenueDetailData,
   WorkDetailData,
   WorkListItem,
 } from '../db/master'
 import { type ShownImage, shownImage } from '../lib/image-url'
+import { prefectures } from '../lib/prefectures'
 import { Empty, Menu, MenuItem, Ticket, TopBar } from './components'
 import {
   type AttemptStatus,
@@ -540,5 +542,55 @@ export const VenueDetail = ({
         <Empty>この会場の公演はまだありません。</Empty>
       )}
     </div>
+  </>
+)
+
+// 都道府県ごとにまとめる。並びは prefectures の順、未設定（と一覧に無い値）は最後。各組の中は受け取った順（name_norm 順）
+const byPrefecture = (items: RoomVenue[]): { prefecture: string | null; venues: RoomVenue[] }[] => {
+  const groups = new Map<number, RoomVenue[]>()
+  for (const v of items) {
+    const i = v.prefecture ? (prefectures as readonly string[]).indexOf(v.prefecture) : -1
+    const k = i < 0 ? prefectures.length : i
+    groups.set(k, [...(groups.get(k) ?? []), v])
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([k, venues]) => ({ prefecture: prefectures[k] ?? null, venues }))
+}
+
+// ルーム型の店舗一覧（/rooms）。店舗 1 つ = 1 行で、作品は会場ページ（/venues/:id）で見る
+export const RoomVenueList = ({
+  items,
+  truncated,
+  loggedIn,
+}: {
+  items: RoomVenue[]
+  truncated: boolean
+  loggedIn: boolean
+}) => (
+  <>
+    <TopBar back="/works?kind=room" label="ルーム型の店舗" />
+    {items.length ? (
+      byPrefecture(items).map((g) => (
+        <div class="sect">
+          <h2>{g.prefecture ?? '都道府県未設定'}</h2>
+          <Menu>
+            {g.venues.map((v) => (
+              <MenuItem label={v.name} note={`${v.works} 作品`} href={`/venues/${v.id}`} />
+            ))}
+          </Menu>
+        </div>
+      ))
+    ) : (
+      <>
+        <Empty>ルーム型の店舗はまだ登録されていません。</Empty>
+        {loggedIn ? (
+          <p style="margin:0;text-align:center">
+            <a href="/requests/new?kind=new_room_venue">店舗の追加をリクエスト ›</a>
+          </p>
+        ) : null}
+      </>
+    )}
+    {truncated ? <p class="note">店舗が多いため一部だけ表示しています。</p> : null}
   </>
 )
