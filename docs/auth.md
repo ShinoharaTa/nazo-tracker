@@ -102,7 +102,7 @@
 - ログイン成功時は必ず新しい token を発行し、それまでの cookie の行を削除する（セッション固定対策）。
 - ログアウトは `POST /auth/logout` のみ。状態を変える POST は `Origin` が `APP_ORIGIN` と一致するか `Sec-Fetch-Site: same-origin` のときだけ通す（CSRF）。
 - すべての端末からログアウトは `POST /auth/logout/all`。自分の `session_token` を全削除し、cookie を消して `/login` へ。agent トークン（`api_token`）は対象外。失効は `/admin/tokens`
-- CSRF（`src/auth/csrf.ts`）: GET / HEAD / OPTIONS 以外のリクエストは Content-Type に関係なく検査する。判定は hono/csrf と同じで、`Sec-Fetch-Site: same-origin` か `Origin` が `APP_ORIGIN` と一致すれば通し、それ以外（どちらも無い場合を含む）は本文 `Forbidden` の 403。`/f/*` は `Referrer-Policy: no-referrer` なので、そこからのフォーム POST は `Origin: null` で届き、`Sec-Fetch-Site: same-origin` で通る。`/api/agent/*`（Bearer、cookie を使わない）は csrf より前で応答するので対象外。
+- CSRF（`src/auth/csrf.ts`）: GET / HEAD / OPTIONS 以外のリクエストは Content-Type に関係なく検査する。判定は hono/csrf と同じで、`Sec-Fetch-Site: same-origin` か `Origin` が `APP_ORIGIN`（末尾の `/` は落とす）と一致すれば通し、それ以外（どちらも無い場合を含む）は本文 `Forbidden` の 403。`/f/*` は `Referrer-Policy: same-origin` なので、そこからのフォーム POST も `Origin` が `null` にならず、`Sec-Fetch-Site` を送らないブラウザでも `Origin` の一致で通る。`/api/agent/*`（Bearer、cookie を使わない）は csrf より前で応答するので対象外。
 - 初回ログインで作る user の表示名は「ななしさん」。初回は `/settings/name?welcome=1` へ送る（強制はしない）。
 - ログイン後の戻り先は cookie `after_login`（`Path=/; HttpOnly; SameSite=Lax; Max-Age=600`、`Secure` は session と同じ）だけで受ける。未ログインで招待リンク `/f/<code>` を開いたときに置き、値が `/f/<コードの書式>` に完全一致するときだけ（新規ユーザーも）そこへ 302。それ以外の値は無視する（オープンリダイレクト防止）。読んだら必ず消す（`src/auth/login.ts` の `redirectAfterLogin`）。
 
