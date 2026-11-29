@@ -135,9 +135,14 @@ escape.id は謎解きの「枠（チケット）」を売る場で、作品の�
 
 ### market / market_edition / booth / booth_item（出店）
 - `market(id, name, name_norm, site_url)` — 例: ゲームマーケット、ナゾトキマーケット
-- `market_edition(id, market_id, label, start_on, end_on, venue_id NULL, escape_id_url NULL, source_url, external_key)` — `external_key` = gamemarket.jp の `target_gm=2026a`
-- `booth(id, market_edition_id, organization_id NULL, name_as_listed, booth_no, detail_url, days)` — UNIQUE(market_edition_id, detail_url)
-- `booth_item(id, booth_id, work_id NULL, title_as_listed, price_yen)`
+- `market_edition(id, market_id, label, start_on, end_on, venue_id NULL, escape_id_url NULL, source_url, external_key)` — `external_key` = gamemarket.jp の `target_gm=2026a`。UNIQUE(market_id, external_key)、UNIQUE(escape_id_url)
+- `booth(id, market_edition_id, organization_id NULL, name_as_listed, booth_no, detail_url, days)` — UNIQUE(market_edition_id, detail_url)、INDEX(organization_id)（団体ページの「出店」）
+- `booth_item(id, booth_id, work_id NULL, title_as_listed, price_yen)` — INDEX(work_id)、INDEX(booth_id)（ブースの頒布物）
+- 4 表とも `created_at` / `updated_at` は持たない（履歴は change_log）。索引 2 つは `migrations/0010_market_indexes.sql`
+- オーナーの入力（`/admin/markets`・`/admin/markets/new`・`/admin/markets/:id`・`/admin/markets/:id/editions/new`・`/admin/editions/:id`、検証は `src/admin/validate.ts` の `validateMarket` / `validateEdition`、書き込みは change_log に create / update）:
+  - market: `name` 必須 100 字（`name_norm` が既存と同じなら「同じ名前のマーケットがあります（既存の名前）。年や回は開催回に入れてください。」）、`site_url` は http(s)
+  - market_edition: `label`（画面の項目名は「開催回の名前」）必須 60 字で同じマーケット内で重複不可（trim 後の完全一致。DB の UNIQUE は無い）、`start_on` / `end_on` は日付で start <= end、`venue_id` は未統合の会場、`escape_id_url` は run と同じ escape.id イベント URL の形に正規化して全開催回で重複不可、`source_url` は http(s)、`external_key` は `[a-z0-9_-]` 40 字で同じマーケット内で重複不可。`market_id` は URL から取りフォームでは受け取らない。検証の後に入った escape_id_url / external_key の重複（書き込みの UNIQUE 違反）も同じエラー文で 400
+  - market と market_edition は削除しない（`market_visit` が参照する。run と同じ扱い）。統合も無い
 
 ## 3. ユーザー領域（本人。フレンドには status 射影のみ）
 
@@ -264,6 +269,7 @@ INDEX(user_id, status), INDEX(user_id, finished_on), INDEX(user_id, work_id), **
 
 ### market_visit（マーケット来場）
 `id, user_id, market_edition_id, visited_on, memo`
+- UNIQUE(user_id, market_edition_id, visited_on)（`market_visit_user_edition_day_unique`、0010）— 同じ日の重複防止 + 本人の絞り込み
 
 ## 4. 補完パイプライン（→ [agent-pipeline.md](./agent-pipeline.md)）
 

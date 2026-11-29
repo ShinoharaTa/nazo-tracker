@@ -71,6 +71,13 @@
       "when": 1795850000000,
       "tag": "0009_master_image",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1795915956559,
+      "tag": "0010_market_indexes",
+      "breakpoints": true
     }
   ]
 }

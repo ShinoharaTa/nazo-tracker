@@ -3,7 +3,7 @@
 
 import type { Child } from 'hono/jsx'
 import type { Form } from '../admin/validate'
-import type { OrgAliasRow, RunRow, WorkAliasRow } from '../db/master'
+import type { AdminEditionItem, OrgAliasRow, RunRow, WorkAliasRow } from '../db/master'
 import {
   organizationAliasKinds,
   runChannels,
@@ -523,6 +523,87 @@ export const RunForm = ({
       value={values.escape_type_raw}
     />
     <Field label="メモ" name="note" value={values.note} multiline />
+    <SubmitButton />
+  </form>
+)
+
+export const MarketForm = ({ action, values, errors = [] }: FormProps) => (
+  <form method="post" action={action} class="list">
+    <FormErrors errors={errors} />
+    <Field label="名前" name="name" value={values.name} required />
+    <Field label="公式サイト" name="site_url" type="url" value={values.site_url} />
+    <SubmitButton />
+  </form>
+)
+
+// マーケットの編集ページの開催回一覧。並びは getAdminMarket（start_on の新しい順、NULL は最後）
+export const MarketEditionsSection = ({
+  marketId,
+  editions,
+}: {
+  marketId: string
+  editions: readonly AdminEditionItem[]
+}) => (
+  <div class="sect">
+    <h2>開催回</h2>
+    {editions.length ? (
+      <Menu>
+        {editions.map((e) => (
+          <MenuItem
+            label={[e.label, formatPeriod({ ...e, isPermanent: 0 }), e.venueName]
+              .filter(Boolean)
+              .join(' · ')}
+            note="編集"
+            href={`/admin/editions/${e.id}`}
+          />
+        ))}
+      </Menu>
+    ) : (
+      <p class="note">開催回はまだありません。</p>
+    )}
+    <a class="btn" href={`/admin/markets/${marketId}/editions/new`}>
+      ＋ 開催回を追加
+    </a>
+  </div>
+)
+
+export const EditionForm = ({
+  action,
+  values,
+  errors = [],
+  venues,
+}: FormProps & { venues: readonly VenueOption[] }) => (
+  <form method="post" action={action} class="list">
+    <FormErrors errors={errors} />
+    <Field label="開催回の名前" name="label" value={values.label} placeholder="2026春" required />
+    <div class="grid2">
+      <Field label="開始日" name="start_on" type="date" value={values.start_on} />
+      <Field label="終了日" name="end_on" type="date" value={values.end_on} />
+    </div>
+    <Select
+      label="会場"
+      name="venue_id"
+      options={venues.map((v) => ({
+        value: v.id,
+        label: [v.prefecture, v.name].filter(Boolean).join(' · '),
+      }))}
+      value={values.venue_id}
+      blank="（未設定）"
+    />
+    <Field
+      label="escape.id の URL"
+      name="escape_id_url"
+      type="url"
+      value={values.escape_id_url}
+      placeholder="https://escape.id/〇〇-org/e-〇〇/"
+    />
+    <Field label="出典の URL" name="source_url" type="url" value={values.source_url} />
+    <Field
+      label="外部キー（gamemarket.jp の target_gm など）"
+      name="external_key"
+      value={values.external_key}
+      placeholder="2026a"
+    />
     <SubmitButton />
   </form>
 )

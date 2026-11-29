@@ -1,4 +1,4 @@
-// マスタ（作品・団体・会場・販売先・回）の読み取り。全ユーザー共有なので scopedTo を通さない。
+// マスタ（作品・団体・会場・販売先・回・出店）の読み取り。全ユーザー共有なので scopedTo を通さない。
 // 記録系テーブル（scripts/check-scoped.mjs の禁止語）はここから import しない。
 
 import { and, asc, desc, eq, exists, gt, inArray, isNull, ne, or, type SQL, sql } from 'drizzle-orm'
@@ -11,6 +11,7 @@ import {
   booth,
   boothItem,
   genre,
+  market,
   marketEdition,
   organization,
   organizationAlias,
@@ -791,6 +792,127 @@ export const runEscapeUrlTaken = async (db: Db, url: string, exceptId?: string):
     .select({ id: run.id })
     .from(run)
     .where(and(eq(run.escapeIdUrl, url), exceptId ? ne(run.id, exceptId) : undefined))
+    .get())
+
+// ---- 出店（market / market_edition）。統合は無い
+
+export type MarketRow = typeof market.$inferSelect
+export type MarketEditionRow = typeof marketEdition.$inferSelect
+
+// マーケット。q は名前を norm() 後の値で部分一致。created_at が無いので id（ULID）の降順
+export const listAdminMarkets = async (db: Db, { q = '', page = 1 }: AdminPage) => {
+  const body = likeBody(norm(q))
+  const rows = await db
+    .select({ id: market.id, name: market.name })
+    .from(market)
+    .where(body === '' ? undefined : likeEscaped(market.nameNorm, `%${body}%`))
+    .orderBy(desc(market.id))
+    .limit(PAGE_SIZE + 1)
+    .offset((page - 1) * PAGE_SIZE)
+  return pageOf(rows)
+}
+
+export type AdminEditionItem = {
+  id: string
+  label: string
+  startOn: string | null
+  endOn: string | null
+  venueName: string | null
+}
+
+// マーケットの編集画面用。行全体と開催回（start_on の新しい順、NULL は最後）
+export const getAdminMarket = async (db: Db, id: string) => {
+  const row = await db.select().from(market).where(eq(market.id, id)).get()
+  if (!row) return null
+  const editions: AdminEditionItem[] = await db
+    .select({
+      id: marketEdition.id,
+      label: marketEdition.label,
+      startOn: marketEdition.startOn,
+      endOn: marketEdition.endOn,
+      venueName: venue.name,
+    })
+    .from(marketEdition)
+    .leftJoin(venue, eq(venue.id, marketEdition.venueId))
+    .where(eq(marketEdition.marketId, id))
+    .orderBy(
+      sql`${marketEdition.startOn} IS NULL`,
+      desc(marketEdition.startOn),
+      desc(marketEdition.id),
+    )
+  return { row, editions }
+}
+
+export const getEditionRow = (db: Db, id: string) =>
+  db.select().from(marketEdition).where(eq(marketEdition.id, id)).get()
+
+// name_norm が同じマーケット（exceptId 以外）の名前。無ければ null
+export const marketNameNormTaken = async (
+  db: Db,
+  nameNorm: string,
+  exceptId?: string,
+): Promise<string | null> =>
+  (
+    await db
+      .select({ name: market.name })
+      .from(market)
+      .where(and(eq(market.nameNorm, nameNorm), exceptId ? ne(market.id, exceptId) : undefined))
+      .get()
+  )?.name ?? null
+
+// 同じマーケットに label が同じ（完全一致）開催回（exceptId 以外）があるか
+export const editionLabelTaken = async (
+  db: Db,
+  marketId: string,
+  label: string,
+  exceptId?: string,
+): Promise<boolean> =>
+  !!(await db
+    .select({ id: marketEdition.id })
+    .from(marketEdition)
+    .where(
+      and(
+        eq(marketEdition.marketId, marketId),
+        eq(marketEdition.label, label),
+        exceptId ? ne(marketEdition.id, exceptId) : undefined,
+      ),
+    )
+    .get())
+
+// escape_id_url が同じ開催回（exceptId 以外。マーケットを問わない）があるか
+export const editionEscapeUrlTaken = async (
+  db: Db,
+  url: string,
+  exceptId?: string,
+): Promise<boolean> =>
+  !!(await db
+    .select({ id: marketEdition.id })
+    .from(marketEdition)
+    .where(
+      and(
+        eq(marketEdition.escapeIdUrl, url),
+        exceptId ? ne(marketEdition.id, exceptId) : undefined,
+      ),
+    )
+    .get())
+
+// 同じマーケットに external_key が同じ開催回（exceptId 以外）があるか
+export const editionExternalKeyTaken = async (
+  db: Db,
+  marketId: string,
+  key: string,
+  exceptId?: string,
+): Promise<boolean> =>
+  !!(await db
+    .select({ id: marketEdition.id })
+    .from(marketEdition)
+    .where(
+      and(
+        eq(marketEdition.marketId, marketId),
+        eq(marketEdition.externalKey, key),
+        exceptId ? ne(marketEdition.id, exceptId) : undefined,
+      ),
+    )
     .get())
 
 // ---------------------------------------------------------------------------

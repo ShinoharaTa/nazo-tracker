@@ -6,6 +6,8 @@ import { eq } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import type { SQLiteTable } from 'drizzle-orm/sqlite-core'
 import type {
+  EditionInput,
+  MarketInput,
   OrgAliasInput,
   OrgInput,
   RunInput,
@@ -20,6 +22,8 @@ import { nowIso } from '../lib/time'
 import { columnRow, logChange, type WriteCtx } from './change-log'
 import type { Db } from './client'
 import type {
+  MarketEditionRow,
+  MarketRow,
   OrgAliasRow,
   OrgRow,
   RunDbRow,
@@ -28,7 +32,17 @@ import type {
   WorkAliasRow,
   WorkRow,
 } from './master'
-import { organization, organizationAlias, run, shop, venue, work, workAlias } from './schema'
+import {
+  market,
+  marketEdition,
+  organization,
+  organizationAlias,
+  run,
+  shop,
+  venue,
+  work,
+  workAlias,
+} from './schema'
 
 // 組み立てた文と対象の行 id
 export type Stmts = { id: string; stmts: BatchItem<'sqlite'>[] }
@@ -447,3 +461,115 @@ export const relinkRunStmts = (db: Db, before: RunDbRow, workId: string, ctx: Wr
     ],
   }
 }
+
+// ---------------------------------------------------------------------------
+// market / market_edition（出店。時刻列は無い。履歴は change_log のみ。削除はしない）
+// ---------------------------------------------------------------------------
+
+export const createMarketStmts = (db: Db, input: MarketInput, ctx: WriteCtx): Stmts => {
+  const row: MarketRow = { id: ulid(), ...input, nameNorm: norm(input.name) }
+  return {
+    id: row.id,
+    stmts: [
+      db.insert(market).values(row),
+      logChange(db, {
+        table: market,
+        rowId: row.id,
+        action: 'create',
+        before: null,
+        after: row,
+        ...ctx,
+      }),
+    ],
+  }
+}
+
+export const createMarket = async (db: Db, input: MarketInput, ctx: WriteCtx): Promise<string> =>
+  runCreate(db, createMarketStmts(db, input, ctx))
+
+export const updateMarketStmts = (
+  db: Db,
+  before: MarketRow,
+  input: MarketInput,
+  ctx: WriteCtx,
+): Stmts => {
+  const after: MarketRow = { ...before, ...input, nameNorm: norm(input.name) }
+  if (sameRow(market, before, after)) return { id: before.id, stmts: [] }
+  const { id: _, ...set } = after
+  return {
+    id: before.id,
+    stmts: [
+      db.update(market).set(set).where(eq(market.id, before.id)),
+      logChange(db, { table: market, rowId: before.id, action: 'update', before, after, ...ctx }),
+    ],
+  }
+}
+
+export const updateMarket = async (
+  db: Db,
+  before: MarketRow,
+  input: MarketInput,
+  ctx: WriteCtx,
+): Promise<boolean> => runUpdate(db, updateMarketStmts(db, before, input, ctx))
+
+export const createEditionStmts = (
+  db: Db,
+  marketId: string,
+  input: EditionInput,
+  ctx: WriteCtx,
+): Stmts => {
+  const row: MarketEditionRow = { id: ulid(), marketId, ...input }
+  return {
+    id: row.id,
+    stmts: [
+      db.insert(marketEdition).values(row),
+      logChange(db, {
+        table: marketEdition,
+        rowId: row.id,
+        action: 'create',
+        before: null,
+        after: row,
+        ...ctx,
+      }),
+    ],
+  }
+}
+
+export const createEdition = async (
+  db: Db,
+  marketId: string,
+  input: EditionInput,
+  ctx: WriteCtx,
+): Promise<string> => runCreate(db, createEditionStmts(db, marketId, input, ctx))
+
+export const updateEditionStmts = (
+  db: Db,
+  before: MarketEditionRow,
+  input: EditionInput,
+  ctx: WriteCtx,
+): Stmts => {
+  const after: MarketEditionRow = { ...before, ...input }
+  if (sameRow(marketEdition, before, after)) return { id: before.id, stmts: [] }
+  const { id: _, ...set } = after
+  return {
+    id: before.id,
+    stmts: [
+      db.update(marketEdition).set(set).where(eq(marketEdition.id, before.id)),
+      logChange(db, {
+        table: marketEdition,
+        rowId: before.id,
+        action: 'update',
+        before,
+        after,
+        ...ctx,
+      }),
+    ],
+  }
+}
+
+export const updateEdition = async (
+  db: Db,
+  before: MarketEditionRow,
+  input: EditionInput,
+  ctx: WriteCtx,
+): Promise<boolean> => runUpdate(db, updateEditionStmts(db, before, input, ctx))

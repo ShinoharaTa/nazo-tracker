@@ -276,7 +276,10 @@ export const booth = sqliteTable(
     detailUrl: text('detail_url'),
     days: text('days'),
   },
-  (t) => [unique('booth_market_edition_detail_url_unique').on(t.marketEditionId, t.detailUrl)],
+  (t) => [
+    unique('booth_market_edition_detail_url_unique').on(t.marketEditionId, t.detailUrl),
+    index('booth_organization_idx').on(t.organizationId),
+  ],
 )
 
 export const boothItem = sqliteTable(
@@ -290,7 +293,7 @@ export const boothItem = sqliteTable(
     titleAsListed: text('title_as_listed').notNull(),
     priceYen: integer('price_yen'),
   },
-  (t) => [index('booth_item_work_idx').on(t.workId)],
+  (t) => [index('booth_item_work_idx').on(t.workId), index('booth_item_booth_idx').on(t.boothId)],
 )
 
 // ---------------------------------------------------------------------------
@@ -605,17 +608,28 @@ export const wishlist = sqliteTable(
   (t) => [primaryKey({ columns: [t.userId, t.workId] }), index('wishlist_work_idx').on(t.workId)],
 )
 
-export const marketVisit = sqliteTable('market_visit', {
-  id: text('id').primaryKey(),
-  userId: text('user_id')
-    .notNull()
-    .references(() => user.id),
-  marketEditionId: text('market_edition_id')
-    .notNull()
-    .references(() => marketEdition.id),
-  visitedOn: text('visited_on').notNull(),
-  memo: text('memo'),
-})
+export const marketVisit = sqliteTable(
+  'market_visit',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id),
+    marketEditionId: text('market_edition_id')
+      .notNull()
+      .references(() => marketEdition.id),
+    visitedOn: text('visited_on').notNull(),
+    memo: text('memo'),
+  },
+  (t) => [
+    // 同じ日の重複防止 + 本人の絞り込み
+    uniqueIndex('market_visit_user_edition_day_unique').on(
+      t.userId,
+      t.marketEditionId,
+      t.visitedOn,
+    ),
+  ],
+)
 
 // ---------------------------------------------------------------------------
 // 補完パイプライン（data-model.md §4）
