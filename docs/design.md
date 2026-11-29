@@ -88,7 +88,7 @@ flowchart LR
 
 - **作品 (work)** と **回 (run)** を分ける。escape.id URL は公演ごと（例 `e-usonohonya2026`）なので **run に付く**。再演・別会場・別名義は run を増やす。
 - **団体 (organization)** は別名テーブルで改名・表記ゆれを吸収。run に当時の名義 `billed_as` を保存。
-- **販売先 (shop)**、**出店 (market → market_edition → booth)** を持つ。持ち帰り謎の販路は複数あり得る前提で、販売サイトごとの run（`channel = sale`）＋出店の booth_item で追跡（data-model.md の `v_work_channels`）。
+- **販売先 (shop)**、**出店 (market → market_edition → booth)** を持つ。持ち帰り謎の販路は複数あり得る前提で、販売サイトごとの run（`channel = sale`）＋出店の booth_item で追跡（data-model.md の `v_work_channels`。D1 ビューにせず `workChannels` 関数）。
 - **記録 (attempt)** はユーザーごと・作品ごとの「挑戦」。`status` = 買った / 進行中 / クリア / 失敗 / 断念。軽い記録は attempt 1 行だけ。詳しい記録は **進行ログ (session)** を複数ぶら下げる（日付・所要時間・同行者・メモ・場所）。
 - 記録の評価項目: **難易度 (1-5)・物量 (1-5)・ジャンル（固定 8 種から複数選択）・通常メモ・ネタバレメモ（別列、本人のみ）**。本人向け統計で難易度別成功率・ジャンル別成功率などの「得意傾向」を出す（§3.2、data-model.md §6）。
 - **フレンド**（招待リンク → 申請 → 承認の相互）には **v1 ではステータス（作品・status・日付）だけ**を見せる。細かい公開範囲設定は P11（§6.3、決定）。フレンド以外には一切見せない。
@@ -345,7 +345,7 @@ flowchart LR
 | P4 | リクエスト投稿・一覧、agent トークン、proposal API、承認 UI（差分・部分承認・却下記憶）、自動反映ルール（既定 OFF・7 日間の取り消し）。済み（#5） | P3 |
 | P5 | `nazo-admin` CLI、`/process-queue`、escape MCP 手順、trailcast インポート | P4 |
 | P6 | Bluesky（AT Proto OAuth）、複数プロバイダ紐付け、復旧コード | P1 |
-| P7 | 出店（market/edition/booth）、gamemarket.jp 取り込み手順、本人向け統計の拡充（得意傾向）・自分のデータのエクスポート。マーケット・開催回の管理画面（`/admin/markets`）は済み（#168）、ブース・頒布物の管理画面（開催回のページから）は済み（#175） | P3 |
+| P7 | 出店（market/edition/booth）、gamemarket.jp 取り込み手順、本人向け統計の拡充（得意傾向）・自分のデータのエクスポート。マーケット・開催回の管理画面（`/admin/markets`）は済み（#168）、ブース・頒布物の管理画面（開催回のページから）は済み（#175）、閲覧ページ `/markets`・`/markets/:editionId`、作品ページ「頒布・販売」・団体ページ「出店」は済み（#185） | P3 |
 | P8 | フレンド（招待リンク・申請・承認・ブロック）、`asFriendOf` の status 射影、作品ページの「フレンド n 人」 | P3 |
 | P9 | 画像（R2、クライアント縮小、EXIF 検査、spoiler は本人のみ、通報・削除、容量上限） | P3 |
 | P10 | ルーム型一覧（都道府県→店舗→作品）、常設 run、kind / is_permanent の推定→承認フロー | P2, P4 |
@@ -384,7 +384,7 @@ flowchart LR
 - work と run を分け、escape.id URL は run に付く。団体は alias で改名を吸収。
 - ステータスは purchased / in_progress / cleared / failed / dropped。予約済みは持たない。購入専用テーブルは持たず、買った場所・価格も持たない。
 - 成功率 = cleared / (cleared + failed)、来場型（公演・ルーム）のみ。dropped は除外（トグルは廃止）。それ以外の形式は完了数（cleared の件数）で見る。再挑戦は別 attempt 行。
-- 持ち帰り謎の販路は run(channel=sale) + booth_item、作品ページは `v_work_channels`。
+- 持ち帰り謎の販路は run(channel=sale) + booth_item、作品ページの「頒布・販売」は `v_work_channels`（D1 ビューにせずクエリ関数 `workChannels`）。
 - ルーム型は work.kind=room + 常設 run（end_on NULL, is_permanent）。一覧は都道府県→店舗→作品。初期データは店舗公式 URL（ユーザー/オーナーが渡す）+ escape.id 掲載分。
 - 記録に難易度・物量（各 1-5）・ジャンル（固定 8 種: ひらめき / 論理 / 物量 / ストーリー / 探索 / 大謎一発 / 協力 / 体験・演出、複数選択）・ネタバレメモ（別列）を持つ。同行者は自由テキスト。
 - trailcast は一方向インポート（T-1）、P5 で実施。統計は trailcast の記録項目・「ふりかえり」構想を参考にする。

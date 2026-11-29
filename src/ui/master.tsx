@@ -1,17 +1,22 @@
-// マスタ（作品・団体・会場）の閲覧画面。データは src/db/master.ts から受け取る。
+// マスタ（作品・団体・会場・出店）の閲覧画面。データは src/db/master.ts から受け取る。
 // 外部リンクの href には DB の値を出す。http(s) で始まらない値はリンクにしない（Ext）。
 
 import type { Child } from 'hono/jsx'
 import type { WorkCounts } from '../db/counts'
 import type {
+  EditionDetailData,
+  EditionRef,
+  MarketListGroup,
+  OrgBooth,
   OrgDetailData,
   RunRow,
   VenueDetailData,
+  WorkChannel,
   WorkDetailData,
   WorkListItem,
 } from '../db/master'
 import { type ShownImage, shownImage } from '../lib/image-url'
-import { Empty, Menu, MenuItem, Ticket, TopBar } from './components'
+import { Empty, Menu, MenuItem, Pager, Ticket, TopBar } from './components'
 import {
   type AttemptStatus,
   countLabel,
@@ -246,12 +251,14 @@ const WorkNums = ({ counts }: { counts: WorkCounts }) => {
   return <p class="work-nums">{nums.map((n) => `${n.label} ${n.value}`).join(' · ')}</p>
 }
 
-// editHref / runEditHref はオーナーのときだけ（作品と各回の「編集」）。images は MASTER_IMAGES === '1'
+// editHref / runEditHref はオーナーのときだけ（作品と各回の「編集」）。images は MASTER_IMAGES === '1'。
+// channels は「頒布・販売」の節（workChannels）
 export const WorkDetail = ({
   w,
   today,
   mine,
   counts,
+  channels,
   editHref,
   runEditHref,
   images,
@@ -260,6 +267,7 @@ export const WorkDetail = ({
   today: string
   mine: WorkMine
   counts: WorkCounts
+  channels: readonly WorkChannel[]
   editHref?: string
   runEditHref?: (runId: string) => string
   images: boolean
@@ -381,6 +389,7 @@ export const WorkDetail = ({
           <Empty>回の情報はまだありません</Empty>
         )}
       </div>
+      <WorkChannelsSection channels={channels} />
       {w.aliases.length ? (
         <div class="sect">
           <h2>別名</h2>
@@ -416,15 +425,17 @@ const EditLink = ({ href }: { href?: string }) =>
     </a>
   ) : undefined
 
-// images は MASTER_IMAGES === '1'（ロゴと作品一覧の画像）
+// images は MASTER_IMAGES === '1'（ロゴと作品一覧の画像）。booths は「出店」の節（orgBooths）
 export const OrgDetail = ({
   o,
   counts,
+  booths,
   editHref,
   images,
 }: {
   o: OrgDetailData
   counts?: Map<string, WorkCounts>
+  booths: readonly OrgBooth[]
   editHref?: string
   images: boolean
 }) => {
@@ -494,6 +505,19 @@ export const OrgDetail = ({
           <Empty>作品はまだ登録されていません。</Empty>
         )}
       </div>
+      {booths.length ? (
+        <div class="sect">
+          <h2>出店</h2>
+          <ul>
+            {booths.map((b) => (
+              <li>
+                <EditionLink e={b.edition} />
+                {b.boothNo ? ` · ${b.boothNo}` : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </>
   )
 }
@@ -540,6 +564,165 @@ export const VenueDetail = ({
       ) : (
         <Empty>この会場の公演はまだありません。</Empty>
       )}
+    </div>
+  </>
+)
+
+// ---- 出店（/markets・/markets/:editionId）
+
+// 開催回の名前は「マーケット名 開催回の名前」で出す（開催回の名前だけでは「2026春」のようにどのマーケットか分からない）
+const editionName = (e: Pick<EditionRef, 'label' | 'marketName'>) => `${e.marketName} ${e.label}`
+
+const EditionLink = ({ e }: { e: EditionRef }) => <a href={`/markets/${e.id}`}>{editionName(e)}</a>
+
+// 開催回の期間。常設は無いので formatPeriod に isPermanent 0 で渡す
+const editionPeriod = (e: { startOn: string | null; endOn: string | null }) =>
+  formatPeriod({ ...e, isPermanent: 0 })
+
+// 作品ページの「頒布・販売」。販売の回（販売先・期間）と頒布物（開催回・ブース名・番号）を 1 つの一覧に。両方 0 件なら節を出さない
+const WorkChannelsSection = ({ channels }: { channels: readonly WorkChannel[] }) =>
+  channels.length ? (
+    <div class="sect">
+      <h2>頒布・販売</h2>
+      <ul>
+        {channels.map((ch) =>
+          ch.kind === 'sale' ? (
+            <li>
+              {ch.shop ? (
+                ch.shop.url ? (
+                  <Ext href={ch.shop.url}>{ch.shop.name}</Ext>
+                ) : (
+                  <span>{ch.shop.name}</span>
+                )
+              ) : (
+                <span>販売先未定</span>
+              )}
+              {` · ${formatPeriod(ch)}`}
+            </li>
+          ) : (
+            <li>
+              <EditionLink e={ch.edition} />
+              {` · ${[ch.boothName, ch.boothNo].filter(Boolean).join(' ')}`}
+            </li>
+          ),
+        )}
+      </ul>
+    </div>
+  ) : null
+
+// /markets。マーケットごとに開催回（新しい順）。行ごと開催回のページへ
+export const MarketsList = ({ markets }: { markets: readonly MarketListGroup[] }) => (
+  <>
+    <TopBar back="/works" label="出店イベント" />
+    {markets.length ? (
+      markets.map((m) => (
+        <div class="sect">
+          <h2>{m.name}</h2>
+          <Menu>
+            {m.editions.map((e) => (
+              <MenuItem
+                label={e.label}
+                note={[editionPeriod(e), e.venueName, `ブース ${e.boothCount}`]
+                  .filter(Boolean)
+                  .join(' · ')}
+                href={`/markets/${e.id}`}
+              />
+            ))}
+          </Menu>
+        </div>
+      ))
+    ) : (
+      <Empty>出店イベントはまだ登録されていません。</Empty>
+    )}
+  </>
+)
+
+// /markets/:editionId。ブースの並びは boothOrder（getEditionDetail）。
+// ブース名は団体に紐付いていれば団体ページへ、頒布物は作品に紐付いていれば作品ページへ（どちらも統合先の id）
+export const EditionDetail = ({
+  e,
+  page,
+  pageSize,
+}: {
+  e: EditionDetailData
+  page: number
+  pageSize: number
+}) => (
+  <>
+    <TopBar back="/markets" label="出店イベント" />
+    <div class="card">
+      <span class="meta">{e.market.name}</span>
+      <span class="title" style="font-size:22px">
+        {e.label}
+      </span>
+      <dl class="kv">
+        <KvRow label="期間">{editionPeriod(e)}</KvRow>
+        {e.venue ? (
+          <KvRow label="会場">
+            <a href={`/venues/${e.venue.id}`}>
+              {[e.venue.prefecture, e.venue.name].filter(Boolean).join(' · ')}
+            </a>
+          </KvRow>
+        ) : null}
+        {e.market.siteUrl ? (
+          <KvRow label="公式サイト">
+            <Ext href={e.market.siteUrl}>{e.market.siteUrl}</Ext>
+          </KvRow>
+        ) : null}
+        {e.escapeIdUrl ? (
+          <KvRow label="escape.id">
+            <Ext href={e.escapeIdUrl}>{e.escapeIdUrl}</Ext>
+          </KvRow>
+        ) : null}
+        {e.sourceUrl ? (
+          <KvRow label="出典">
+            <Ext href={e.sourceUrl}>{e.sourceUrl}</Ext>
+          </KvRow>
+        ) : null}
+      </dl>
+    </div>
+    <div class="sect">
+      <h2>ブース</h2>
+      {e.booths.length ? (
+        <div class="list">
+          {e.booths.map((b) => (
+            <div class="card">
+              <div>
+                {b.boothNo ? `${b.boothNo} · ` : null}
+                {b.orgId ? (
+                  <a href={`/orgs/${b.orgId}`}>{b.nameAsListed}</a>
+                ) : (
+                  <span>{b.nameAsListed}</span>
+                )}
+              </div>
+              {b.days || b.detailUrl ? (
+                <div class="note">
+                  {b.days ? `出展日: ${b.days}` : null}
+                  {b.days && b.detailUrl ? ' · ' : null}
+                  {b.detailUrl ? <Ext href={b.detailUrl}>詳細ページ</Ext> : null}
+                </div>
+              ) : null}
+              {b.items.length ? (
+                <ul>
+                  {b.items.map((i) => (
+                    <li>
+                      {i.workId ? (
+                        <a href={`/works/${i.workId}`}>{i.titleAsListed}</a>
+                      ) : (
+                        <span>{i.titleAsListed}</span>
+                      )}
+                      {i.priceYen !== null ? ` · ${formatYen(i.priceYen)}` : null}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <Empty>ブースはまだ登録されていません。</Empty>
+      )}
+      <Pager base={`/markets/${e.id}`} page={page} hasNext={e.hasNext} size={pageSize} />
     </div>
   </>
 )

@@ -122,7 +122,7 @@ erDiagram
 | note | |
 | created_at / updated_at | |
 
-**持ち帰り謎の販路**: 1 作品に販売サイト・イベントが複数ある前提。販売サイトごとに `run(channel='sale', shop_id)` を 1 行、マーケット出店は `booth_item(work_id)` で紐付ける。作品ページでは `v_work_channels`（work ⋈ run(sale) ⋈ shop ∪ work ⋈ booth_item ⋈ booth ⋈ market_edition）で「どこで売っている/売っていたか」を時系列に一覧する。これはマスタ側の情報で、個人の購入記録とは結び付けない。
+**持ち帰り謎の販路**: 1 作品に販売サイト・イベントが複数ある前提。販売サイトごとに `run(channel='sale', shop_id)` を 1 行、マーケット出店は `booth_item(work_id)` で紐付ける。作品ページの節「頒布・販売」で `v_work_channels`（work ⋈ run(sale) ⋈ shop ∪ work ⋈ booth_item ⋈ booth ⋈ market_edition）を「どこで売っている/売っていたか」として日付（start_on、無ければ end_on。頒布物は開催回の期間）の新しい順に一覧する（日付の無い行は最後）。**D1 ビューは作らず** `src/db/master.ts` の `workChannels` で 2 クエリを JS で合わせる。両方 0 件なら節を出さない。これはマスタ側の情報で、個人の購入記録とは結び付けない。
 
 CHECK: `channel='sale' → shop_id NOT NULL`、`channel = 'performance' OR venue_id IS NULL`、`channel = 'sale' OR shop_id IS NULL`（venue_id は performance のみ、shop_id は sale のみ）。
 
@@ -149,6 +149,12 @@ escape.id は謎解きの「枠（チケット）」を売る場で、作品の�
   - ブースの削除は確認ページ（`GET /admin/booths/:id/delete`、「確認しました」のチェック）から。頒布物ごと 1 batch で物理削除し、頒布物ごととブースに change_log の `delete`（ユーザーの行からは参照されないので消せる）。頒布物の DELETE は親 id の 1 文なので、確認ページを読んだ後に足された頒布物も消えるが、その頒布物の `delete` のログは残らない
   - 消えたブースへの頒布物の追加（外部キー違反）は 404
   - ブースの並び（開催回のページ）: `booth_no` の文字列の昇順（NULL は最後）、同じなら `name_as_listed` の昇順（`src/db/master.ts` の `boothOrder`）。文字列順なので A-2 と A-10 はゼロ埋め（A-02）で揃える
+- 公開ページ（未ログインでも読める。`/works` と同じ扱い。Bearer 付きは 403。読み取りは `src/db/master.ts`）:
+  - `/markets`（`listMarkets`）: 開催回のあるマーケットを `name_norm` の順に、各マーケットの開催回を `start_on` の新しい順（NULL は最後）。行 = 開催回の名前・期間・会場・ブース数。入口は `/works` の上部のリンク「出店イベント ›」
+  - `/markets/:editionId`（`getEditionDetail`）: 期間・会場・公式サイト（market.site_url）・escape.id・出典（source_url）と、ブースを `boothOrder` で 100 件ずつ（`?page=`）。ブースの行 = 番号・出展者名（団体に紐付いていれば団体ページへ）・出展日・詳細ページ（外部）・頒布物（作品に紐付いていれば作品ページへ、価格）。無い id は 404
+  - 団体ページの節「出店」（`orgBooths`）: その団体のブースを開催回の新しい順に 20 件（開催回・番号）。0 件なら節を出さない
+  - 団体・作品・会場へのリンクは `COALESCE(merged_into_id, id)`（統合済みなら統合先。統合時の付け替えは `src/db/merge.ts`）
+  - 来場（market_visit）はまだ出さない。agent 用 API（`/api/agent/*`）には出店の情報を返さない
 
 ## 3. ユーザー領域（本人。フレンドには status 射影のみ）
 
