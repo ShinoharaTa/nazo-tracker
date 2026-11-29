@@ -1,5 +1,6 @@
 // CSRF（docs/auth.md §7）。hono/csrf はフォーム系 Content-Type しか見ないので、Content-Type に関係なく検査する。
-// /api/agent（Bearer、cookie を使わない）はこれより前で応答するので対象外
+// 判定は hono/csrf と同じ（Content-Type の条件だけを外したもの）。/api/agent（Bearer、cookie を使わない）は
+// これより前で応答するので対象外
 
 import { createMiddleware } from 'hono/factory'
 import { HTTPException } from 'hono/http-exception'
@@ -7,12 +8,10 @@ import type { AppEnv } from '../env'
 
 const SAFE_METHOD = /^(GET|HEAD|OPTIONS)$/
 
-// Origin があれば APP_ORIGIN と一致するときだけ通す。無ければ Sec-Fetch-Site が same-origin / none のときだけ通す。
-// どちらも無いリクエストは 403（hono/csrf のときのフォーム POST と同じ）
-const isAllowed = (origin: string | undefined, site: string | undefined, appOrigin: string) => {
-  if (origin !== undefined) return origin === appOrigin
-  return site === 'same-origin' || site === 'none'
-}
+// Sec-Fetch-Site: same-origin か、Origin が APP_ORIGIN と一致すれば通す。
+// /f/* は Referrer-Policy: no-referrer なので、そこからのフォーム POST は Origin: null + Sec-Fetch-Site: same-origin で届く
+const isAllowed = (origin: string | undefined, site: string | undefined, appOrigin: string) =>
+  site === 'same-origin' || (origin !== undefined && origin === appOrigin)
 
 export const csrf = createMiddleware<AppEnv>(async (c, next) => {
   if (

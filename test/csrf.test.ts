@@ -1,9 +1,15 @@
-// CSRF（src/auth/csrf.ts）。Content-Type に関係なく、非安全メソッドは Origin（無ければ Sec-Fetch-Site）を見る
+// CSRF（src/auth/csrf.ts）。判定は hono/csrf と同じで、Content-Type の条件だけを外したもの。
+// 非安全メソッドは Sec-Fetch-Site: same-origin か Origin が APP_ORIGIN と一致すれば通す
 import { env } from 'cloudflare:workers'
+import { Hono } from 'hono'
+import { csrf as honoCsrf } from 'hono/csrf'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { csrf } from '../src/auth/csrf'
 import { createDb } from '../src/db/client'
 import { createToken } from '../src/db/tokens'
+import type { AppEnv } from '../src/env'
 import app from '../src/index'
+import { randomCode } from '../src/lib/random'
 import { loginAs, ORIGIN } from './helpers/auth'
 
 const EVIL = 'https://evil.example'
@@ -16,17 +22,19 @@ const post = (
     contentType,
     body = '',
     headers = {},
+    method = 'POST',
   }: {
     cookie: string
     contentType: string | null
     body?: string
     headers?: Record<string, string>
+    method?: string
   },
 ) =>
   app.request(
     path,
     {
-      method: 'POST',
+      method,
       headers: {
         Cookie: cookie,
         ...(contentType ? { 'Content-Type': contentType } : {}),
@@ -49,11 +57,17 @@ const displayNameOf = (userId: string) =>
     .first<{ v: string }>()
     .then((r) => r?.v)
 
+const FORM = 'application/x-www-form-urlencoded'
+
 const contentTypes: [string, string | null][] = [
   ['application/json', 'application/json'],
   ['Content-Type なし', null],
   ['text/xml', 'text/xml'],
+  [FORM, FORM],
 ]
+
+const subjectOf = (prefix: string, ct: string | null) =>
+  `${prefix}-${(ct ?? 'none').replace(/[^a-z]/g, '-')}`.slice(0, 32)
 
 const expectForbidden = async (res: Response) => {
   expect(res.status).toBe(403)
@@ -64,9 +78,7 @@ describe('別 Origin の POST は Content-Type に関係なく 403', () => {
   it.each(contentTypes)(
     'body を読まない削除ルート（%s）は 403 で、コードは消えない',
     async (_, ct) => {
-      const { cookie, userId } = await loginAs(env, {
-        subject: `csrf-del-${(ct ?? 'none').replace('/', '-')}`,
-      })
+      const { cookie, userId } = await loginAs(env, { subject: subjectOf('csrf-del', ct) })
       await post('/settings/friends/code', {
         cookie,
         contentType: null,
@@ -86,9 +98,7 @@ describe('別 Origin の POST は Content-Type に関係なく 403', () => {
   )
 
   it.each(contentTypes)('フォームのルート（%s）は 403 で、表示名は変わらない', async (_, ct) => {
-    const { cookie, userId } = await loginAs(env, {
-      subject: `csrf-form-${(ct ?? 'none').replace('/', '-')}`,
-    })
+    const { cookie, userId } = await loginAs(env, { subject: subjectOf('csrf-form', ct) })
     const before = await displayNameOf(userId)
     const res = await post('/settings/name', {
       cookie,
@@ -101,7 +111,7 @@ describe('別 Origin の POST は Content-Type に関係なく 403', () => {
   })
 })
 
-describe('Origin が無いときは Sec-Fetch-Site を見る', () => {
+describe('Sec-Fetch-Site: same-origin か、Origin が APP_ORIGIN と一致すれば通す', () => {
   it('同一 Origin の application/json の POST は今までどおり処理される', async () => {
     const { cookie, userId } = await loginAs(env, { subject: 'csrf-json-same' })
     const res = await post('/settings/friends/code', {
@@ -114,9 +124,9 @@ describe('Origin が無いときは Sec-Fetch-Site を見る', () => {
     expect(await codeOf(userId)).toBeTruthy()
   })
 
-  it('Sec-Fetch-Site: cross-site / same-site（Origin 無し）は 403 で、状態は変わらない', async () => {
+  it('Sec-Fetch-Site: cross-site / same-site / none（Origin 無し）は 403 で、状態は変わらない', async () => {
     const { cookie, userId } = await loginAs(env, { subject: 'csrf-sfs-cross' })
-    for (const site of ['cross-site', 'same-site']) {
+    for (const site of ['cross-site', 'same-site', 'none']) {
       const res = await post('/settings/friends/code', {
         cookie,
         contentType: 'application/json',
@@ -128,7 +138,7 @@ describe('Origin が無いときは Sec-Fetch-Site を見る', () => {
     expect(await codeOf(userId)).toBeNull()
   })
 
-  it('Sec-Fetch-Site: same-origin / none（Origin 無し）は通る', async () => {
+  it('Sec-Fetch-Site: same-origin（Origin 無し）は通る', async () => {
     const { cookie, userId } = await loginAs(env, { subject: 'csrf-sfs-same' })
     const res = await post('/settings/friends/code', {
       cookie,
@@ -137,15 +147,19 @@ describe('Origin が無いときは Sec-Fetch-Site を見る', () => {
       headers: { 'Sec-Fetch-Site': 'same-origin' },
     })
     expect(res.status).toBe(302)
-    const code = await codeOf(userId)
-    expect(code).toBeTruthy()
-    const del = await post('/settings/friends/code/delete', {
+    expect(await codeOf(userId)).toBeTruthy()
+  })
+
+  it('別 Origin でも Sec-Fetch-Site: same-origin なら通る（hono/csrf と同じ。ブラウザは Sec-Fetch-Site を偽れない）', async () => {
+    const { cookie, userId } = await loginAs(env, { subject: 'csrf-both' })
+    const res = await post('/settings/friends/code', {
       cookie,
-      contentType: null,
-      headers: { 'Sec-Fetch-Site': 'none' },
+      contentType: 'application/json',
+      body: '{}',
+      headers: { Origin: EVIL, 'Sec-Fetch-Site': 'same-origin' },
     })
-    expect(del.status).toBe(302)
-    expect(await codeOf(userId)).toBeNull()
+    expect(res.status).toBe(302)
+    expect(await codeOf(userId)).toBeTruthy()
   })
 
   it('Origin も Sec-Fetch-Site も無いと、Content-Type に関係なく 403', async () => {
@@ -161,16 +175,123 @@ describe('Origin が無いときは Sec-Fetch-Site を見る', () => {
     expect(await codeOf(userId)).toBeNull()
   })
 
-  it('Origin があれば Sec-Fetch-Site: same-origin でも Origin の照合で決まる', async () => {
-    const { cookie, userId } = await loginAs(env, { subject: 'csrf-both' })
-    const res = await post('/settings/friends/code', {
-      cookie,
-      contentType: 'application/json',
-      body: '{}',
-      headers: { Origin: EVIL, 'Sec-Fetch-Site': 'same-origin' },
+  describe('Origin: null（/f/* は Referrer-Policy: no-referrer なので、そこからのフォーム POST はこれで届く）', () => {
+    const inviter = async (subject: string) => {
+      const u = await loginAs(env, { subject })
+      const code = randomCode(16)
+      await env.DB.prepare('UPDATE user SET friend_code = ? WHERE id = ?')
+        .bind(code, u.userId)
+        .run()
+      return { ...u, code }
+    }
+    const requestsBetween = (from: string, to: string) =>
+      env.DB.prepare('SELECT id FROM friend_request WHERE from_user_id = ? AND to_user_id = ?')
+        .bind(from, to)
+        .all()
+        .then((r) => r.results)
+
+    it('Sec-Fetch-Site: same-origin なら POST /f/:code/request が通り、申請が 1 行できる', async () => {
+      const me = await loginAs(env, { subject: 'csrf-null-me' })
+      const inv = await inviter('csrf-null-inv')
+      const res = await post(`/f/${inv.code}/request`, {
+        cookie: me.cookie,
+        contentType: FORM,
+        headers: { Origin: 'null', 'Sec-Fetch-Site': 'same-origin' },
+      })
+      expect(res.status).toBe(302)
+      expect(await requestsBetween(me.userId, inv.userId)).toHaveLength(1)
     })
-    await expectForbidden(res)
-    expect(await codeOf(userId)).toBeNull()
+
+    it('Sec-Fetch-Site が無い・cross-site なら 403 で、行は増えない', async () => {
+      const me = await loginAs(env, { subject: 'csrf-null-me2' })
+      const inv = await inviter('csrf-null-inv2')
+      for (const extra of [{}, { 'Sec-Fetch-Site': 'cross-site' }] as Record<string, string>[]) {
+        const res = await post(`/f/${inv.code}/request`, {
+          cookie: me.cookie,
+          contentType: FORM,
+          headers: { Origin: 'null', ...extra },
+        })
+        await expectForbidden(res)
+      }
+      expect(await requestsBetween(me.userId, inv.userId)).toHaveLength(0)
+    })
+  })
+})
+
+describe('対象のメソッド', () => {
+  it.each(['PUT', 'PATCH', 'DELETE'])(
+    '%s は対象（別 Origin は 403、同一 Origin はルートが無いので 404）',
+    async (method) => {
+      const { cookie } = await loginAs(env, { subject: `csrf-method-${method.toLowerCase()}` })
+      const evil = await post('/settings/friends/code', {
+        cookie,
+        method,
+        contentType: 'application/json',
+        body: '{}',
+        headers: { Origin: EVIL },
+      })
+      await expectForbidden(evil)
+      const same = await post('/settings/friends/code', {
+        cookie,
+        method,
+        contentType: 'application/json',
+        body: '{}',
+        headers: { Origin: ORIGIN },
+      })
+      expect(same.status).toBe(404)
+    },
+  )
+
+  it.each(['HEAD', 'OPTIONS'])('%s は対象外（別 Origin でも 403 にならない）', async (method) => {
+    const { cookie } = await loginAs(env, { subject: `csrf-method-${method.toLowerCase()}` })
+    const res = await app.request(
+      '/settings/friends',
+      { method, headers: { Cookie: cookie, Origin: EVIL, 'Sec-Fetch-Site': 'cross-site' } },
+      env,
+    )
+    expect(res.status).not.toBe(403)
+  })
+})
+
+describe('hono/csrf との同値性', () => {
+  it('フォーム系 Content-Type では、メソッド × Origin × Sec-Fetch-Site のすべてで hono/csrf と同じ結果', async () => {
+    const withOld = new Hono<AppEnv>()
+    withOld.use('*', honoCsrf({ origin: (origin, c) => origin === c.env.APP_ORIGIN }))
+    withOld.all('*', (c) => c.text('ok'))
+    const withNew = new Hono<AppEnv>()
+    withNew.use('*', csrf)
+    withNew.all('*', (c) => c.text('ok'))
+    const e = { ...env, APP_ORIGIN: ORIGIN }
+
+    const methods = ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE']
+    const origins: (string | undefined)[] = [ORIGIN, EVIL, 'null', '', undefined]
+    const sites: (string | undefined)[] = [
+      'same-origin',
+      'same-site',
+      'cross-site',
+      'none',
+      undefined,
+    ]
+    const formTypes = [FORM, 'multipart/form-data; boundary=x', 'text/plain']
+    let checked = 0
+    for (const method of methods)
+      for (const origin of origins)
+        for (const site of sites)
+          for (const ct of formTypes) {
+            const headers: Record<string, string> = { 'Content-Type': ct }
+            if (origin !== undefined) headers.Origin = origin
+            if (site !== undefined) headers['Sec-Fetch-Site'] = site
+            const init = () => ({ method, headers })
+            const [a, b] = [
+              await withOld.request('/x', init(), e),
+              await withNew.request('/x', init(), e),
+            ]
+            const label = JSON.stringify({ method, origin, site, ct })
+            expect(b.status, label).toBe(a.status)
+            expect(await b.text(), label).toBe(await a.text())
+            checked++
+          }
+    expect(checked).toBe(7 * 5 * 5 * 3)
   })
 })
 
