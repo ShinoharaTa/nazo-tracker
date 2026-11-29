@@ -576,7 +576,7 @@ export const RoomVenueList = ({
           <h2>{g.prefecture ?? '都道府県未設定'}</h2>
           <Menu>
             {g.venues.map((v) => (
-              <MenuItem label={v.name} note={`${v.works} 作品`} href={`/venues/${v.id}`} />
+              <MenuItem label={v.name} note={`${v.works}\u00a0作品`} href={`/venues/${v.id}`} />
             ))}
           </Menu>
         </div>

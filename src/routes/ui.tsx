@@ -234,6 +234,7 @@ ui.get('/rooms', async (c) => {
     <Layout
       title="ルーム型の店舗"
       tab="works"
+      single
       left={<RoomVenueList items={items} truncated={truncated} loggedIn={!!c.get('user')} />}
     />,
   )

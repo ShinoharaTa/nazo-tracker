@@ -126,7 +126,7 @@ flowchart LR
 ### 3.3 ルーム型・常設の扱い
 
 - `work.kind = room`。常設は `run(channel=performance, venue_id=店舗, start_on NULL 可, end_on NULL, is_permanent=1)` の 1 行。終了したら `end_on` を入れる。
-- 一覧は **都道府県 → 店舗 (venue) → 遊べる作品** で並べる。`/rooms` に都道府県ごとの店舗（店舗名と作品数）、店舗を押すと会場ページ `/venues/:id`。出すのは**いま遊べるルーム型すべて**: `work.kind = room` の公演の回で、会場があり、`end_on IS NULL OR end_on >= 今日（JST）`。期間限定も含め、常設かどうか（`is_permanent`）は表示（「常設」）にだけ使う。ビュー `v_room_by_venue` は作らず、`src/db/master.ts` の `listRoomVenues`（今日を引数で渡す。ビューの `date('now')` は UTC で画面の今日とずれるため）。作品の再演（同じ部屋の復活）は run を増やす。
+- 一覧は **都道府県 → 店舗 (venue) → 遊べる作品** で並べる。`/rooms` に都道府県ごとの店舗（店舗名と作品数）、店舗を押すと会場ページ `/venues/:id`。出すのは**いま遊べるルーム型すべて**: `work.kind = room` の公演の回で、会場があり、`end_on IS NULL OR end_on >= 今日（JST）`（開始前の回・日付が空の回も含む）。期間限定も含め、常設かどうか（`is_permanent`）は表示（「常設」）にだけ使う。ビュー `v_room_by_venue` は作らず、`src/db/master.ts` の `listRoomVenues`（今日を引数で渡す。ビューの `date('now')` は UTC で画面の今日とずれるため）。作品の再演（同じ部屋の復活）は run を増やす。
 - 取得元: escape.id に載っていればユーザー指定 URL で取れる（ラベル「ルーム型」、終了日なし）。**横断一覧サイトは無く、SCRAP 等の店舗一覧は JS 描画で取れない**。→ ルーム型は「店舗ごとに公式サイト URL をユーザー/オーナーが渡し、Claude が WebFetch で読む」か手入力。詳細は sources.md §2。
 - escape.id は形式を区別していない前提。`work.kind`（room / hall / stroll 等）は Claude が説明文・公式サイトから推定して提案し、**オーナーが承認時に確定**する。`run.escape_type_raw` は生値を参考として残すだけ。常設かどうか（`is_permanent`）も同様に推定→承認。
 
