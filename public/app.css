@@ -494,6 +494,17 @@ nav.bn a.on::before {
 .wrow .btn {
   white-space: nowrap;
 }
+/* 管理画面の 名前 + ボタン(form) の行: 長い名前は折り返し、ボタンは縮めない（.wrow と同じ） */
+.row > span:has(+ form) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.row > form {
+  flex-shrink: 0;
+}
+.row > form .btn {
+  white-space: nowrap;
+}
 .seg {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -1712,6 +1723,27 @@ a.meta,
   color: var(--muted);
   border-top: 1px dashed var(--line);
   padding-top: 10px;
+}
+/* 「うちフレンド n 人」と名前の一覧（作品ページ・記録詳細） */
+.work-friends {
+  font-size: 13px;
+  color: var(--muted);
+}
+.work-friends p,
+.work-friends ul {
+  margin: 0;
+}
+.work-friends ul {
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+}
+/* 13px のリンクはタップの高さを padding-block で取る（a.mcap と同じ。行どうしで重ならないよう inline-block）。
+   :not(.btn) は .card a:not(.btn) と詳細度を揃えるため */
+.work-friends a:not(.btn) {
+  display: inline-block;
+  padding-block: 6px;
 }
 /* 押すと沈む・保存直後の蛍光ペン・ステータスのハンコ */
 .btn,

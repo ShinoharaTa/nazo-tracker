@@ -102,6 +102,11 @@ erDiagram
 ### venue（会場）
 `id, name, name_norm, prefecture, address, organization_id NULL(常設店舗の運営団体), merged_into_id`
 
+- 同じ `name_norm` の未統合の会場は作れない（管理画面・提案の承認とも validators で「同じ名前の会場があります（<既存の名前>）。」。統合済みの会場とは同名でよい）。編集では名前（`name_norm`）を変えるときだけ検査する。DB の UNIQUE は無い。
+- 同名の判定は `norm()` 後の一致。末尾の年（20xx）・「第 n 弾」・【…】・記号は落ちるので、「ROOM 2025」と「ROOM」、「NAZO+」と「NAZO」は同名になる。
+- 別の会場なのに同名で弾かれたら、名前で区別する（例「中央公民館（川崎市）」）。
+- 店舗（ルーム型の常設店舗）も会場の 1 行。1 店舗 = 1 行で、部屋ごとには分けない。名前は `<団体名> <店舗名>`（半角スペース 1 つ。団体名は `organization.name` の表記）。例「謎ハウス 池袋店」「東京密室 秋葉原店」。店舗が固有の名前を持つなら公式名だけ（例「東京ミステリーサーカス」「NANICA」）で、団体名を重ねない。`organization_id` に運営団体、`prefecture` は必ず入れる（agent は住所から。分からなければ提案しない）。
+
 ### shop（販売先）
 `id, name, kind(booth / official_store / physical_store / other), url UNIQUE NULL, organization_id NULL`
 
@@ -122,7 +127,7 @@ erDiagram
 | note | |
 | created_at / updated_at | |
 
-**持ち帰り謎の販路**: 1 作品に販売サイト・イベントが複数ある前提。販売サイトごとに `run(channel='sale', shop_id)` を 1 行、マーケット出店は `booth_item(work_id)` で紐付ける。作品ページでは `v_work_channels`（work ⋈ run(sale) ⋈ shop ∪ work ⋈ booth_item ⋈ booth ⋈ market_edition）で「どこで売っている/売っていたか」を時系列に一覧する。これはマスタ側の情報で、個人の購入記録とは結び付けない。
+**持ち帰り謎の販路**: 1 作品に販売サイト・イベントが複数ある前提。販売サイトごとに `run(channel='sale', shop_id)` を 1 行、マーケット出店は `booth_item(work_id)` で紐付ける。作品ページの節「頒布・販売」で `v_work_channels`（work ⋈ run(sale) ⋈ shop ∪ work ⋈ booth_item ⋈ booth ⋈ market_edition）を「どこで売っている/売っていたか」として 1 つの一覧にする。並びは「公演・配信・販売」と同じ `compareRuns`（終了日なし = 継続中が先、次に `end_on` の新しい順、同じなら `start_on` の新しい順。頒布物は開催回の期間を使う）。**D1 ビューは作らず** `src/db/master.ts` の `workChannels` にした。販売の回は `getWork` の runs（shop を JOIN 済み）をそのまま使い、追加のクエリは頒布物（booth_item ⋈ booth ⋈ market_edition ⋈ market）の 1 文だけ。**節は頒布物が 1 件以上ある作品にだけ出す**（販売の回しか無い作品では、直上の「公演・配信・販売」と同じ行の重複になるため）。これはマスタ側の情報で、個人の購入記録とは結び付けない。
 
 CHECK: `channel='sale' → shop_id NOT NULL`、`channel = 'performance' OR venue_id IS NULL`、`channel = 'sale' OR shop_id IS NULL`（venue_id は performance のみ、shop_id は sale のみ）。
 
@@ -135,9 +140,26 @@ escape.id は謎解きの「枠（チケット）」を売る場で、作品の�
 
 ### market / market_edition / booth / booth_item（出店）
 - `market(id, name, name_norm, site_url)` — 例: ゲームマーケット、ナゾトキマーケット
-- `market_edition(id, market_id, label, start_on, end_on, venue_id NULL, escape_id_url NULL, source_url, external_key)` — `external_key` = gamemarket.jp の `target_gm=2026a`
-- `booth(id, market_edition_id, organization_id NULL, name_as_listed, booth_no, detail_url, days)` — UNIQUE(market_edition_id, detail_url)
-- `booth_item(id, booth_id, work_id NULL, title_as_listed, price_yen)`
+- `market_edition(id, market_id, label, start_on, end_on, venue_id NULL, escape_id_url NULL, source_url, external_key)` — `external_key` = gamemarket.jp の `target_gm=2026a`。UNIQUE(market_id, external_key)、UNIQUE(escape_id_url)
+- `booth(id, market_edition_id, organization_id NULL, name_as_listed, booth_no, detail_url, days)` — UNIQUE(market_edition_id, detail_url)、INDEX(organization_id)（団体ページの「出店」）
+- `booth_item(id, booth_id, work_id NULL, title_as_listed, price_yen)` — INDEX(work_id)、INDEX(booth_id)（ブースの頒布物）
+- 4 表とも `created_at` / `updated_at` は持たない（履歴は change_log）。索引 2 つは `migrations/0010_market_indexes.sql`
+- オーナーの入力（`/admin/markets`・`/admin/markets/new`・`/admin/markets/:id`・`/admin/markets/:id/editions/new`・`/admin/editions/:id`、検証は `src/admin/validate.ts` の `validateMarket` / `validateEdition`、書き込みは change_log に create / update）:
+  - market: `name` 必須 100 字（`name_norm` が既存と同じなら「同じ名前のマーケットがあります（既存の名前）。年や回は開催回に入れてください。」）、`site_url` は http(s)
+  - market_edition: `label`（画面の項目名は「開催回の名前」）必須 60 字で同じマーケット内で重複不可（trim 後の完全一致。DB の UNIQUE は無い）、`start_on` / `end_on` は日付で start <= end、`venue_id` は未統合の会場、`escape_id_url` は run と同じ escape.id イベント URL の形に正規化して全開催回で重複不可、`source_url` は http(s)、`external_key` は `[a-z0-9_-]` 40 字で同じマーケット内で重複不可。`market_id` は URL から取りフォームでは受け取らない。検証の後に入った escape_id_url / external_key の重複（書き込みの UNIQUE 違反）も同じエラー文で 400
+  - market と market_edition は削除しない（`market_visit` が参照する。run と同じ扱い）。統合も無い
+- ブース・頒布物のオーナー入力（ブース一覧は開催回の編集ページ `/admin/editions/:id`。`/admin/editions/:id/booths/new`・`/admin/booths/:id`・`/admin/booths/:id/items`・`/admin/booth-items/:id/delete`・`/admin/booths/:id/delete`、検証は `validateBooth` / `validateBoothItem`、書き込みは change_log に create / update / delete）:
+  - booth: `name_as_listed`（画面の項目名は「出展者名」）必須 200 字、`organization_id` は未統合の団体か空、`booth_no`（ブース番号）・`days`（出展日。「土」「両日」などの自由記述）は 40 字、`detail_url`（詳細ページの URL）は http(s) で、同じ開催回の中で重複不可（別の開催回なら可、空は何件でも可）。`market_edition_id` は URL から取りフォームでは受け取らない。検証の後に入った detail_url の重複（書き込みの UNIQUE 違反）も同じエラー文で 400
+  - booth_item: `title_as_listed`（頒布物の名前）必須 200 字、`work_id` は未統合の作品か空、`price_yen` は 0〜1,000,000 の整数か空。追加と削除だけ（編集は無い）
+  - ブースの削除は確認ページ（`GET /admin/booths/:id/delete`、「確認しました」のチェック）から。頒布物ごと 1 batch で物理削除し、頒布物ごととブースに change_log の `delete`（ユーザーの行からは参照されないので消せる）。頒布物の DELETE は親 id の 1 文なので、確認ページを読んだ後に足された頒布物も消えるが、その頒布物の `delete` のログは残らない
+  - 消えたブースへの頒布物の追加（外部キー違反）は 404
+  - ブースの並び（開催回のページ）: `booth_no` の文字列の昇順（NULL は最後）、同じなら `name_as_listed` の昇順（`src/db/master.ts` の `boothOrder`）。文字列順なので A-2 と A-10 はゼロ埋め（A-02）で揃える
+- 公開ページ（未ログインでも読める。`/works` と同じ扱い。Bearer 付きは 403。読み取りは `src/db/master.ts`）:
+  - `/markets`（`listMarkets`）: 開催回のあるマーケットを `name_norm` の順に、各マーケットの開催回を `start_on` の新しい順（NULL は最後）。行 = 開催回の名前・期間・会場・ブース数。入口は `/works` の形式の chip の下のリンク「出店イベント ›」（`.note`）
+  - `/markets/:editionId`（`getEditionDetail`）: 期間・会場・公式サイト（market.site_url）・escape.id・出典（source_url）と、ブースを `boothOrder` で 100 件ずつ（`?page=`。2 頁目以降でブースが 0 件なら 1 頁目へ 302）。開催回・ブース・頒布物（その頁のブースの分を `booth_id IN (SELECT … ORDER BY boothOrder LIMIT … OFFSET …)` の 1 文）の 3 文を並行に引く。ブースの行 = 番号・出展者名（団体に紐付いていれば団体ページへ）・出展日・詳細ページ（外部）・頒布物（作品に紐付いていれば作品ページへ、価格）。無い id は 404
+  - 団体ページの節「出店」（`orgBooths`）: その団体のブースを開催回の新しい順に 20 件（「マーケット名 開催回の名前 · 番号」、番号なしは区切りごと出さない）。0 件なら節を出さない
+  - 団体・作品・会場へのリンクは `COALESCE(merged_into_id, id)`（統合済みなら統合先。統合時の付け替えは `src/db/merge.ts`）
+  - 来場（market_visit、§3）は本人の分だけ、ログイン中の `/markets` の印と開催回のページの節「来場」に出す。ログイン中の応答は `Cache-Control: private, no-store`（未ログインの応答は変えない）。agent 用 API（`/api/agent/*`）には出店の情報も来場も返さない
 
 ## 3. ユーザー領域（本人。フレンドには status 射影のみ）
 
@@ -264,6 +286,12 @@ INDEX(user_id, status), INDEX(user_id, finished_on), INDEX(user_id, work_id), **
 
 ### market_visit（マーケット来場）
 `id, user_id, market_edition_id, visited_on, memo`
+- UNIQUE(user_id, market_edition_id, visited_on)（`market_visit_user_edition_day_unique`、0010）— 同じ日の重複防止 + 本人の絞り込み
+- **本人だけ**（フレンド・他人・未ログイン・agent・オーナーの管理画面にも出さない）。来場人数・集計は公開ページに出さない。専用の来場一覧ページは作らない。購入記録・ブースとは結び付けない。読み書きは `own()` の `marketVisitsOf` / `visitedEditionIds` / `addMarketVisit` / `deleteMarketVisit` / `marketVisitCount` / `exportMarketVisits` だけ
+- 書き込み（要ログイン。`requireUser` なので未ログインの POST は 401、Bearer 付きは 403、Origin 違いは CSRF で 403）:
+  - `POST /markets/:editionId/visits`: `visited_on`（必須、YYYY-MM-DD の実在する日、2000-01-01 以降、未来（今日 JST より後）は不可。開催回の期間とは照らし合わせない。フォームの既定は今日 JST）・`memo`（500 字、改行可）。同じ日の二重登録は 400「その日は記録済みです。」（先に本人の来場を見て弾き、その後の競合は UNIQUE 違反を `isUniqueViolation` で拾う）。1 つの開催回の来場は 10 件まで（超えたら 400「この開催回の来場は 10 件までです。」。エクスポートは上限なし）。無い開催回は 404。成功時は開催回の存在（`getEditionRef`）と本人の来場だけを読み、ブース・頒布物（`getEditionDetail`）は 400 の再描画のときだけ引く
+  - `POST /markets/:editionId/visits/:id/delete`: 確認なし（進行ログの削除と同じ）。他人の id・無い id・別の開催回の来場は 404 で行は残る
+- 表示: `/markets` の開催回の行に印「行った」、開催回のページに節「来場」（visited_on DESC、各行に削除）と追加フォーム。ふりかえり（`/stats?view=all`）に「来場したイベント n 回」（来場のある開催回の数 = `count(DISTINCT market_edition_id)`。同じ開催回に 2 日来場しても 1 回で、`/markets` の印と同じ単位）。退会で消える（`src/auth/account.ts`）
 
 ## 4. 補完パイプライン（→ [agent-pipeline.md](./agent-pipeline.md)）
 
@@ -281,7 +309,7 @@ INDEX(user_id, status), INDEX(user_id, finished_on), INDEX(user_id, work_id), **
     | オーナー | `open` / `triaged` / `needs_info` → `rejected` | `triage_note` 必須（見送る理由。依頼者には見えない） |
     | オーナー | `done` / `rejected` 以外 → `needs_info` | `question` 必須（1000 字）。元の状態に関係なく前の `reply` を消す（古い返信が新しい質問の答えに見えないように） |
     | オーナー | `done` / `rejected` 以外 → `done` | — |
-    | オーナー | `processing` → `triaged` | CLI が途中で止まったときの戻し |
+    | オーナー | `processing` → `triaged` | agent（Claude）が途中で止まったときの戻し |
     | agent | `open` / `triaged` → `processing` | — |
     | agent | `processing` → `proposed` / `needs_info` / `triaged` | needs_info は `question` 必須。`note` は `agent_note` に |
     | Worker | `proposed` / `processing` → `done` | 紐付く提案が 1 件以上あり、`pending` が 0 件になった時点（承認・却下の batch の中。agent が proposed にする前に処理し終えたときも） |
@@ -350,7 +378,7 @@ API `GET /api/admin/match?title=&org=&url=`（オーナーのみ。非オーナ�
     "organizations": [{ "id": "01M7…", "name": "CrazyLemon", "score": 1, "reason": "name", "via": "name" }] }
   ```
 
-Claude は完全一致の候補を API `GET /api/admin/match?title=&org=` から受け取り、類似度の候補は CLI（P5）で計算して提案に添える。オーナーは承認画面で「既存に紐付け / 新規作成 / マージ」を選ぶ。
+Claude は完全一致の候補を API `GET /api/admin/match?title=&org=` から受け取り、近い名前の候補はローカル MCP（`mcp/`）の `search_master` で探して提案に添える。オーナーは承認画面で「既存に紐付け / 新規作成 / マージ」を選ぶ。
 
 マージ手順（A → B。`db.batch` の 1 回 = D1 の 1 トランザクション。実装は `src/db/merge.ts`、画面は `/admin/{works,orgs,venues}/:id/merge`）。旧行は削除せず `merged_into_id` を立てる。A・B が存在し未統合で A ≠ B であることを事前に確かめる（違えば 400、A が無ければ 404）。統合できるのは work / organization / venue だけ。**shop と run は統合しない**（`merged_into_id` が無い）。
 
@@ -479,7 +507,7 @@ GROUP BY w.work_id;
 - 全ての統計ビューは `user_id` 列を持ち、クエリ側が必ず `WHERE user_id = ?` を付ける（`scopedTo(viewer).own()` 経由でしか呼べない）。
 - INDEX(user_id, status) / (user_id, finished_on) / (user_id, work_id) / attempt_genre(user_id, genre_id) で 1 ユーザー数千件までは D1 の無料枠で十分。
 - `change_log` で全マスタ変更の履歴を持ち、提案由来か手編集かを追える。
-- エクスポート: 本人が `GET /settings/export`（cookie 認証。`/api/me` は作らない）から自分の attempt / session / genre / マイリストを取得。`/settings/export/data.json?part=N` は記録を `attempt.id ASC` で 500 件ずつ（`EXPORT_PART`）に分け、マイリストは part 1 だけに入れる。ネタバレメモは `spoiler=1` のときだけ含める（既定は含めない）。読むのは `own().exportCounts / exportPart / exportWishlist`、直列化は `src/lib/export.ts`。CSV は `attempts.csv?part=N[&spoiler=1]` / `sessions.csv?part=N`（同じ part の記録に属する進行ログ）/ `wishlist.csv`（全件）。UTF-8（BOM 付き）・CRLF・RFC 4180 の引用、文字列セルが `=` `+` `-` `@`（全角の `＝` `＋` `－` `＠` も）・タブ・CR・LF で始まるときは先頭に `'` を足す（数値・日付・id 列には足さない。元の値は JSON にある）。マイリストが上限を超えるときはエクスポート画面の件数に「先頭 5000 件まで」と出す。genres は ` | ` 区切り。画像一覧（画像本体は ZIP で別途）は P9 で足す。
+- エクスポート: 本人が `GET /settings/export`（cookie 認証。`/api/me` は作らない）から自分の attempt / session / genre / マイリストを取得。`/settings/export/data.json?part=N` は記録を `attempt.id ASC` で 500 件ずつ（`EXPORT_PART`）に分け、マイリストは part 1 だけに入れる。ネタバレメモは `spoiler=1` のときだけ含める（既定は含めない）。読むのは `own().exportCounts / exportPart / exportWishlist`、直列化は `src/lib/export.ts`。CSV は `attempts.csv?part=N[&spoiler=1]` / `sessions.csv?part=N`（同じ part の記録に属する進行ログ）/ `wishlist.csv`（全件）。UTF-8（BOM 付き）・CRLF・RFC 4180 の引用、文字列セルが `=` `+` `-` `@`（全角の `＝` `＋` `－` `＠` も）・タブ・CR・LF で始まるときは先頭に `'` を足す（数値・日付・id 列には足さない。元の値は JSON にある）。マイリストが上限を超えるときはエクスポート画面の件数に「先頭 5000 件まで」と出す。genres は ` | ` 区切り。出店イベントの来場は JSON の `market_visits`（part 1 だけ。`[{ id, market_edition: { id, label, market }, visited_on, memo }]`、visited_on ASC）と `market-visits.csv`（全件。列 `id, market_edition_id, market_name, edition_label, visited_on, memo`）、読むのは `own().exportMarketVisits`。画像一覧（画像本体は ZIP で別途）は P9 で足す。
   - 記録の `work.organization` は「回の主催 → 作品の主団体」（`v_attempt_enriched` と同じ）、マイリストの `work.organization` は作品の主団体。マイリストが上限（`EXPORT_WISHLIST_LIMIT` = 5000）で切れたときは `wishlist_truncated: true`。`wrangler d1 export` は障害時のバックアップ専用（design.md §6.4）。
 - 運用監視の総数（決定）: `COUNT(*)` だけのビュー `v_ops_totals`（users, attempts, images, image_bytes, wishlists）。ユーザー別の内訳を持たない。オーナー画面にこの値だけ出す。
 - 復旧: D1 Time Travel（30 日）。

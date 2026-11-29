@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
-import { csrf } from 'hono/csrf'
 import { rejectBearer } from './auth/agent'
+import { csrf } from './auth/csrf'
 import { attachUser } from './auth/middleware'
 import type { AppEnv } from './env'
 import { IMG_SRC_CSP } from './lib/image-url'
@@ -37,8 +37,8 @@ app.get('/healthz', async (c) => {
 app.use('*', rejectBearer)
 app.route('/api/agent', apiAgent)
 
-// 安全メソッド以外は Origin が APP_ORIGIN か Sec-Fetch-Site: same-origin のときだけ通す
-app.use('*', csrf({ origin: (origin, c) => origin === c.env.APP_ORIGIN }))
+// 安全メソッド以外は Content-Type に関係なく、Origin が APP_ORIGIN（Origin が無ければ Sec-Fetch-Site が same-origin / none）のときだけ通す
+app.use('*', csrf)
 app.use('*', attachUser)
 
 // 部品見本。UI_GALLERY="1" でなければ /_ui 以下はすべて 404。判定はここ 1 か所

@@ -1,5 +1,6 @@
 // 部品見本（GET /_ui）用の仮データ。参照モックの works / records をそのまま移したもの。
 
+import type { FriendPlayed } from '../db/scoped'
 import type { AttemptStatus, WorkKind } from './labels'
 
 export type GalleryWork = {
@@ -14,7 +15,8 @@ export type GalleryWork = {
   time: string
   played: number
   wish: number
-  friends: number
+  // 作品ページの「うちフレンド n 人」（scopedTo().friendsPlayed と同じ形。表示名の昇順）
+  friends: FriendPlayed[]
   channels?: { name: string; note: string }[]
 }
 
@@ -50,7 +52,10 @@ export const works: GalleryWork[] = [
     time: '約120分',
     played: 128,
     wish: 42,
-    friends: 2,
+    friends: [
+      { userId: 'gu1', displayName: 'あかね', result: 'cleared' },
+      { userId: 'gu2', displayName: 'ゆうと', result: 'failed' },
+    ],
   },
   {
     id: 'w2',
@@ -64,7 +69,7 @@ export const works: GalleryWork[] = [
     time: '目安 4〜6時間',
     played: 3,
     wish: 17,
-    friends: 0,
+    friends: [],
   },
   {
     id: 'w3',
@@ -78,7 +83,7 @@ export const works: GalleryWork[] = [
     time: '目安 3時間',
     played: 56,
     wish: 9,
-    friends: 1,
+    friends: [{ userId: 'gu1', displayName: 'あかね', result: 'cleared' }],
     channels: [
       { name: '公式オンラインストア', note: '販売中' },
       { name: 'ゲームマーケット2026秋', note: 'ブース B-12 · 2026-11-14〜15' },
@@ -97,7 +102,7 @@ export const works: GalleryWork[] = [
     time: '60分',
     played: 311,
     wish: 24,
-    friends: 0,
+    friends: [],
   },
   {
     id: 'w5',
@@ -111,7 +116,7 @@ export const works: GalleryWork[] = [
     time: '目安 90分',
     played: 0,
     wish: 4,
-    friends: 0,
+    friends: [],
   },
   {
     id: 'w6',
@@ -125,7 +130,7 @@ export const works: GalleryWork[] = [
     time: '60分',
     played: 48,
     wish: 31,
-    friends: 1,
+    friends: [{ userId: 'gu3', displayName: 'みなと', result: 'failed' }],
   },
   {
     id: 'w7',
@@ -139,7 +144,7 @@ export const works: GalleryWork[] = [
     time: '目安 60分',
     played: 19,
     wish: 2,
-    friends: 0,
+    friends: [],
   },
   {
     id: 'w8',
@@ -153,7 +158,7 @@ export const works: GalleryWork[] = [
     time: '約120分',
     played: 7,
     wish: 6,
-    friends: 0,
+    friends: [],
   },
 ]
 

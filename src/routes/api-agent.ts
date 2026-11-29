@@ -13,6 +13,7 @@ import {
   agentRowTables,
   getAgentRow,
   listAgentIndex,
+  venueNameNormTaken,
 } from '../db/master'
 import { runStmts } from '../db/master-write'
 import { findCandidates } from '../db/match'
@@ -43,6 +44,7 @@ import { isUniqueViolation } from '../lib/db-error'
 import { url as urlParser } from '../lib/form'
 import { IMAGE_EXTENSIONS, IMAGE_HOSTS } from '../lib/image-url'
 import { hasUserinfo } from '../lib/match'
+import { norm } from '../lib/norm'
 import { prefectures } from '../lib/prefectures'
 import { allow } from '../lib/rate-limit'
 import { isEscapeIdMyPage, isXHost } from '../lib/url'
@@ -109,7 +111,7 @@ apiAgent.use('*', async (c, next) => {
   await next()
 })
 
-// CLI の疎通確認
+// ローカル MCP（mcp/ の whoami）の疎通確認
 apiAgent.get('/whoami', (c) => {
   const t = currentAgent(c)
   return c.json({ token_id: t.id, name: t.name, expires_at: t.expiresAt })
@@ -378,6 +380,13 @@ apiAgent.post('/proposals', requireScope('proposal:write'), async (c) => {
     if (dup) {
       return c.json({ error: 'duplicate_escape_id_url', run_id: dup.id, work_id: dup.workId }, 409)
     }
+  }
+
+  // 既にある会場と同じ名前（name_norm）で作ろうとしている（束の中の会場も。検証の「同じ名前の会場があります」より先に、会場を返す）
+  const venueName = d.items.find((i) => i.field === 'venue.name')?.newValue
+  if (d.kind === 'create' && venueName) {
+    const dup = await venueNameNormTaken(db, norm(venueName))
+    if (dup) return c.json({ error: 'duplicate_venue', venue_id: dup.id }, 409)
   }
 
   const v = await validateBundle(db, d, target, { isLive: (t, id) => isLiveRow(db, t, id) })

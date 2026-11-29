@@ -490,13 +490,15 @@ export const SpoilerCard = (props: { src: string; count?: { memo: number; photos
 
 export const Empty = ({ children }: { children?: Child }) => <div class="empty">{children}</div>
 
-// 一覧の前後ページ（50 件ずつ）。params は引き継ぐクエリ（空文字は落とす）
+// 一覧の前後ページ（size 件ずつ、既定 50）。params は引き継ぐクエリ（空文字は落とす）
 export const Pager = (props: {
   base: string
   page: number
   hasNext: boolean
   params?: Record<string, string>
+  size?: number
 }) => {
+  const size = props.size ?? 50
   if (props.page <= 1 && !props.hasNext) return null
   const href = (page: number) => {
     const q = new URLSearchParams()
@@ -509,12 +511,12 @@ export const Pager = (props: {
     <nav class="btns" aria-label="ページ" style="margin-top:14px">
       {props.page > 1 ? (
         <a class="btn ghost" href={href(props.page - 1)}>
-          ‹ 前の 50 件
+          ‹ 前の {size} 件
         </a>
       ) : null}
       {props.hasNext ? (
         <a class="btn ghost" href={href(props.page + 1)}>
-          次の 50 件 ›
+          次の {size} 件 ›
         </a>
       ) : null}
     </nav>

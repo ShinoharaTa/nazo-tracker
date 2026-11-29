@@ -3,6 +3,7 @@
 // 記録系テーブルをこのファイル以外から import しないことは scripts/check-scoped.mjs で検査する。
 
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm'
+import { isUniqueViolation } from '../lib/db-error'
 import { ulid } from '../lib/id'
 import type { ImageSource } from '../lib/image-url'
 import { nowIso, todayJst } from '../lib/time'
@@ -17,6 +18,9 @@ import {
   genre,
   identity,
   image,
+  market,
+  marketEdition,
+  marketVisit,
   organization,
   type runChannels,
   session,
@@ -31,7 +35,7 @@ import {
 
 type AttemptStatus = (typeof attemptStatuses)[number]
 
-// OwnAttempt は own() の中でしか作れない（brand の symbol を export しない）。
+// OwnSpoiler は own() の中でしか作れない（brand の symbol を export しない）。
 // ネタバレ本文を返す spoilerResponse（src/ui/spoiler.tsx）はこの型しか受けない
 declare const ownBrand: unique symbol
 
@@ -99,13 +103,20 @@ export type SessionInput = {
 export const sessionOutcomes = ['keep', 'cleared', 'dropped'] as const
 export type SessionOutcome = (typeof sessionOutcomes)[number]
 
-// 記録 1 件の全部（ネタバレメモ・ジャンル・進行ログ込み）。本人だけが得られる
+// 記録 1 件（ジャンル・進行ログ込み）。ネタバレ本文は持たない（getSpoiler）
 export type OwnAttempt = OwnAttemptRow & {
-  readonly [ownBrand]: true
-  spoilerMemo: string | null
+  hasSpoilerMemo: boolean
   genreIds: string[]
   // played_on DESC, created_at DESC
   sessions: OwnSession[]
+}
+
+// 記録 1 件のネタバレ本文。own().getSpoiler からだけ得る
+export type OwnSpoiler = {
+  readonly [ownBrand]: true
+  attemptId: string
+  workTitle: string
+  spoilerMemo: string | null
 }
 
 export type AttemptListTab = 'all' | 'pending'
@@ -191,6 +202,13 @@ export type OwnProfile = {
   createdAt: string
 }
 
+// 出店イベントの来場（market_visit）。本人だけに出す（フレンド・他人・人数には出さない）
+export type OwnMarketVisit = { id: string; visitedOn: string; memo: string | null }
+
+export type OwnExportMarketVisit = OwnMarketVisit & {
+  edition: { id: string; label: string; marketName: string }
+}
+
 export type OwnRepo = {
   profile(): Promise<OwnProfile>
   updateDisplayName(name: string): Promise<void>
@@ -203,6 +221,8 @@ export type OwnRepo = {
   }): Promise<{ items: OwnAttemptRow[]; hasNext: boolean }>
   // 他人の id・無い id は null
   getAttempt(id: string): Promise<OwnAttempt | null>
+  // 他人の id・無い id は null。本文を返すのはこれと exportPart だけ
+  getSpoiler(id: string): Promise<OwnSpoiler | null>
   // 作品ページの「あなたの記録」。attempt_no DESC
   attemptsOfWork(
     workId: string,
@@ -254,6 +274,21 @@ export type OwnRepo = {
   exportPart(part: number, opts: { spoiler: boolean }): Promise<OwnExportAttempt[]>
   // マイリスト全件。created_at ASC で最大 limit 件（既定 EXPORT_WISHLIST_LIMIT）。超えたら truncated
   exportWishlist(limit?: number): Promise<{ items: OwnExportWish[]; truncated: boolean }>
+  // 開催回ページの自分の来場。visited_on DESC
+  marketVisitsOf(editionId: string): Promise<OwnMarketVisit[]>
+  // /markets の印「行った」。来場のある開催回の id
+  visitedEditionIds(): Promise<Set<string>>
+  // 開催回の存在は呼び出し側が確かめる。同じ日が既にあれば false（UNIQUE 違反）
+  addMarketVisit(
+    editionId: string,
+    input: { visitedOn: string; memo: string | null },
+  ): Promise<boolean>
+  // 他人の id・無い id・別の開催回の来場は false
+  deleteMarketVisit(editionId: string, visitId: string): Promise<boolean>
+  // ふりかえりの「来場したイベント n 回」（来場のある開催回の数。同じ開催回に 2 日行っても 1 回）
+  marketVisitCount(): Promise<number>
+  // エクスポート。visited_on ASC, id ASC で全件
+  exportMarketVisits(): Promise<OwnExportMarketVisit[]>
 }
 
 // フレンドに見せる記録 1 件（v_friend_attempt）。この 6 つ以外の列を持たない（docs/auth.md §6）
@@ -276,10 +311,15 @@ export type FriendRepo = {
   listAttempts(opts: { page: number }): Promise<{ items: FriendAttemptStatus[]; hasNext: boolean }>
 }
 
+// 作品ページの「うちフレンド n 人」の 1 人。同じ人の記録が複数あれば cleared が 1 つでもあれば cleared
+export type FriendPlayed = { userId: string; displayName: string; result: 'cleared' | 'failed' }
+
 export type Scoped = {
   readonly viewerId: string
   own(): OwnRepo
   asFriendOf(targetUserId: string): Promise<FriendRepo | null>
+  // その作品に cleared / failed の記録があるフレンド。表示名の昇順（人数は配列の長さ）
+  friendsPlayed(workId: string): Promise<FriendPlayed[]>
 }
 
 const v = vAttemptEnriched
@@ -421,14 +461,16 @@ const ownRepo = (db: Db, viewerId: string): OwnRepo => ({
     return { items: rows.slice(0, PAGE_SIZE).map(toAttemptRow), hasNext: rows.length > PAGE_SIZE }
   },
 
-  // spoiler_memo はビューに無いので attempt 表から読む。全て id と user_id の両方で絞る
+  // spoiler_memo はビューに無いので attempt 表から読む（有無だけ）。全て id と user_id の両方で絞る
   async getAttempt(id) {
     const [rows, spoilers, genres, sessions] = await db.batch([
       selectEnriched(db)
         .where(and(eq(v.id, id), eq(v.userId, viewerId)))
         .limit(1),
       db
-        .select({ spoilerMemo: attempt.spoilerMemo })
+        .select({
+          has: sql<number>`(${attempt.spoilerMemo} IS NOT NULL AND ${attempt.spoilerMemo} <> '')`,
+        })
         .from(attempt)
         .where(and(eq(attempt.id, id), eq(attempt.userId, viewerId)))
         .limit(1),
@@ -454,10 +496,29 @@ const ownRepo = (db: Db, viewerId: string): OwnRepo => ({
     if (!rows[0] || !spoilers[0]) return null
     return {
       ...toAttemptRow(rows[0]),
-      spoilerMemo: spoilers[0].spoilerMemo,
+      hasSpoilerMemo: spoilers[0].has === 1,
       genreIds: genres.map((g) => g.genreId),
       sessions,
-    } as OwnAttempt
+    }
+  },
+
+  async getSpoiler(id) {
+    const [rows, spoilers] = await db.batch([
+      selectEnriched(db)
+        .where(and(eq(v.id, id), eq(v.userId, viewerId)))
+        .limit(1),
+      db
+        .select({ spoilerMemo: attempt.spoilerMemo })
+        .from(attempt)
+        .where(and(eq(attempt.id, id), eq(attempt.userId, viewerId)))
+        .limit(1),
+    ])
+    if (!rows[0] || !spoilers[0]) return null
+    return {
+      attemptId: rows[0].id,
+      workTitle: toAttemptRow(rows[0]).work.title,
+      spoilerMemo: spoilers[0].spoilerMemo,
+    } as OwnSpoiler
   },
 
   attemptsOfWork(workId) {
@@ -855,6 +916,83 @@ const ownRepo = (db: Db, viewerId: string): OwnRepo => ({
     }))
     return { items, truncated: rows.length > limit }
   },
+
+  async marketVisitsOf(editionId) {
+    return db
+      .select({ id: marketVisit.id, visitedOn: marketVisit.visitedOn, memo: marketVisit.memo })
+      .from(marketVisit)
+      .where(and(eq(marketVisit.userId, viewerId), eq(marketVisit.marketEditionId, editionId)))
+      .orderBy(desc(marketVisit.visitedOn), desc(marketVisit.id))
+  },
+
+  async visitedEditionIds() {
+    const rows = await db
+      .selectDistinct({ id: marketVisit.marketEditionId })
+      .from(marketVisit)
+      .where(eq(marketVisit.userId, viewerId))
+    return new Set(rows.map((r) => r.id))
+  },
+
+  // 確かめてから書くまでの間の二重登録（二度押しなど）も UNIQUE 違反で false にする
+  async addMarketVisit(editionId, { visitedOn, memo }) {
+    try {
+      await db.insert(marketVisit).values({
+        id: ulid(),
+        userId: viewerId,
+        marketEditionId: editionId,
+        visitedOn,
+        memo,
+      })
+      return true
+    } catch (e) {
+      if (isUniqueViolation(e)) return false
+      throw e
+    }
+  },
+
+  async deleteMarketVisit(editionId, visitId) {
+    const rows = await db
+      .delete(marketVisit)
+      .where(
+        and(
+          eq(marketVisit.id, visitId),
+          eq(marketVisit.marketEditionId, editionId),
+          eq(marketVisit.userId, viewerId),
+        ),
+      )
+      .returning({ id: marketVisit.id })
+    return rows.length > 0
+  },
+
+  async marketVisitCount() {
+    const row = await db
+      .select({ n: sql<number>`count(DISTINCT ${marketVisit.marketEditionId})` })
+      .from(marketVisit)
+      .where(eq(marketVisit.userId, viewerId))
+      .get()
+    return row?.n ?? 0
+  },
+
+  async exportMarketVisits() {
+    const rows = await db
+      .select({
+        id: marketVisit.id,
+        visitedOn: marketVisit.visitedOn,
+        memo: marketVisit.memo,
+        editionId: marketEdition.id,
+        label: marketEdition.label,
+        marketName: market.name,
+      })
+      .from(marketVisit)
+      .innerJoin(marketEdition, eq(marketEdition.id, marketVisit.marketEditionId))
+      .innerJoin(market, eq(market.id, marketEdition.marketId))
+      .where(eq(marketVisit.userId, viewerId))
+      .orderBy(asc(marketVisit.visitedOn), asc(marketVisit.id))
+    return rows.map(({ editionId, label, marketName, ...r }) => ({
+      ...r,
+      edition: { id: editionId, label, marketName },
+    }))
+  },
 })
 
 const fv = vFriendAttempt
@@ -938,5 +1076,44 @@ export const scopedTo = (db: Db, viewerId: string): Scoped => ({
     ])
     if (friend.length === 0 || blocked.length > 0 || target.length === 0) return null
     return friendRepo(db, viewerId, targetUserId, target[0].displayName)
+  },
+
+  // friendship を viewer 起点で JOIN する 1 クエリ。条件は listAttempts と同じ（双方向の block・退会・共有範囲）。
+  // exclude_from_counts は見ない（匿名人数のオプトアウトで、フレンドには見えている。docs/design.md §6.5）
+  async friendsPlayed(workId: string) {
+    const rows = await db
+      .select({
+        userId: user.id,
+        displayName: user.displayName,
+        cleared: sql<number>`MAX(${fv.status} = 'cleared')`,
+      })
+      .from(fv)
+      .innerJoin(
+        friendship,
+        and(
+          eq(friendship.userLo, sql`MIN(${viewerId}, ${fv.userId})`),
+          eq(friendship.userHi, sql`MAX(${viewerId}, ${fv.userId})`),
+        ),
+      )
+      .innerJoin(user, eq(user.id, fv.userId))
+      .where(
+        and(
+          eq(fv.workId, workId),
+          inArray(fv.status, ['cleared', 'failed']),
+          isNull(user.deletedAt),
+          sql`NOT EXISTS (SELECT 1 FROM ${block}
+            WHERE (${block.userId} = ${viewerId} AND ${block.blockedUserId} = ${fv.userId})
+               OR (${block.userId} = ${fv.userId} AND ${block.blockedUserId} = ${viewerId}))`,
+          ne(user.defaultShareLevel, 'none'),
+          sql`COALESCE(${fv.shareOverride}, '') <> 'hidden'`,
+        ),
+      )
+      .groupBy(user.id)
+      .orderBy(asc(user.displayName), asc(user.id))
+    return rows.map((r) => ({
+      userId: r.userId,
+      displayName: r.displayName,
+      result: r.cleared ? ('cleared' as const) : ('failed' as const),
+    }))
   },
 })

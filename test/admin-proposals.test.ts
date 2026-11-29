@@ -9,7 +9,13 @@ import { ulid } from '../src/lib/id'
 import { isoToJstDate } from '../src/lib/time'
 import { approvalChoiceOf, buildApproval } from '../src/pipeline/apply'
 import { loginAs, ORIGIN } from './helpers/auth'
-import { insertOrg, insertOrgAlias, insertWork, insertWorkAlias } from './helpers/master'
+import {
+  insertOrg,
+  insertOrgAlias,
+  insertVenue,
+  insertWork,
+  insertWorkAlias,
+} from './helpers/master'
 
 let token = ''
 let owner = { cookie: '', userId: '' }
@@ -302,6 +308,68 @@ describe('束の参照（@organization / @shop）', () => {
     expect(res.status).toBe(400)
     expect(await res.text()).toContain('この提案で作る会場を指しています')
     expect((await proposalOf(id))?.status).toBe('pending')
+  })
+
+  it('承認待ちの間に同名の会場ができた提案は、承認時に検証エラーで止まり会場が増えない', async () => {
+    const name = `承認待ちの店舗 ${uniq()}`
+    const id = await propose({
+      kind: 'create',
+      target_table: 'venue',
+      fields: [f('venue.name', name), f('venue.prefecture', '東京都')],
+    })
+    await insertVenue(env, { name })
+    const res = await approve(id)
+    expect(res.status).toBe(400)
+    expect(await res.text()).toContain(`同じ名前の会場があります（${name}）。`)
+    expect((await proposalOf(id))?.status).toBe('pending')
+    expect(await count('SELECT COUNT(*) AS n FROM venue WHERE name = ?', name)).toBe(1)
+  })
+
+  it('同名の会場が既にある会場への update 提案（都道府県だけ）は承認できる', async () => {
+    const name = `同名の会場 ${uniq()}`
+    await insertVenue(env, { name })
+    const self = await insertVenue(env, { name, prefecture: '大阪府' })
+    const id = await propose({
+      kind: 'update',
+      target_table: 'venue',
+      target_id: self,
+      fields: [f('venue.prefecture', '京都府')],
+    })
+    expect((await approve(id)).status).toBe(302)
+    expect((await proposalOf(id))?.status).toBe('applied')
+    expect(
+      await env.DB.prepare('SELECT prefecture FROM venue WHERE id = ?')
+        .bind(self)
+        .first('prefecture'),
+    ).toBe('京都府')
+  })
+
+  it('同名 2 件の merge 提案は承認でき、その後は同名の新規作成が 400', async () => {
+    const name = `同名の統合 ${uniq()}`
+    const a = await insertVenue(env, { name })
+    const b = await insertVenue(env, { name })
+    const id = await propose({
+      kind: 'merge',
+      target_table: 'venue',
+      target_id: a,
+      fields: [f('venue.merged_into_id', b)],
+    })
+    expect((await approve(id)).status).toBe(302)
+    expect(
+      await env.DB.prepare('SELECT merged_into_id FROM venue WHERE id = ?')
+        .bind(a)
+        .first('merged_into_id'),
+    ).toBe(b)
+    const res = await post('/admin/venues/new', { name })
+    expect(res.status).toBe(400)
+    expect(await res.text()).toContain(`同じ名前の会場があります（${name}）。`)
+    expect(
+      await api('POST', '/api/agent/proposals', {
+        kind: 'create',
+        target_table: 'venue',
+        fields: [f('venue.name', name)],
+      }),
+    ).toEqual({ status: 409, body: { error: 'duplicate_venue', venue_id: b } })
   })
 
   it('回から参照されていない会場の節には注記が出る', async () => {

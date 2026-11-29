@@ -10,7 +10,7 @@ const gallery = new Hono<AppEnv>({ strict: false })
 gallery.get('/', (c) => c.html(<Gallery />))
 
 // 見本の SpoilerCard の取得先。星降る街の記録のネタバレを返す。
-// 見本は OwnAttempt を作れないので spoilerResponse を使わず、断片・全体ページとヘッダを自分で組む
+// 見本は OwnSpoiler を作れないので spoilerResponse を使わず、断片・全体ページとヘッダを自分で組む
 gallery.get('/spoiler', (c) => {
   const r = galleryRecord()
   const body = {

@@ -2,11 +2,11 @@
 // - X-Requested-With: fetch 付き（public/app.js からの取得）なら断片だけ
 // - 無ければ（JS 無効で href に遷移したとき）Layout で包んだ全体ページ
 // どちらもキャッシュ・インデックスさせない。
-// spoilerResponse は own() でしか得られない OwnAttempt だけを受ける（本人以外の記録を渡せない）。
-// 部品見本（src/routes/gallery.tsx）は OwnAttempt を作れないので SpoilerFragment / SpoilerPage / spoilerHeaders を直接使う。
+// spoilerResponse は own() でしか得られない OwnSpoiler だけを受ける（本人以外の記録を渡せない）。
+// 部品見本（src/routes/gallery.tsx）は OwnSpoiler を作れないので SpoilerFragment / SpoilerPage / spoilerHeaders を直接使う。
 
 import type { Context } from 'hono'
-import type { OwnAttempt } from '../db/scoped'
+import type { OwnSpoiler } from '../db/scoped'
 import { TopBar } from './components'
 import { Layout, type Tab } from './Layout'
 
@@ -70,8 +70,8 @@ export const spoilerHeaders = (c: Context) => {
 }
 
 // 写真（spoiler=1 の image）は P9 まで常に空
-export const spoilerResponse = (c: Context, a: OwnAttempt, page: SpoilerPageProps) => {
-  const body: SpoilerBody = { memo: a.spoilerMemo, photos: [] }
+export const spoilerResponse = (c: Context, s: OwnSpoiler, page: SpoilerPageProps) => {
+  const body: SpoilerBody = { memo: s.spoilerMemo, photos: [] }
   spoilerHeaders(c)
   if (c.req.header('X-Requested-With') === 'fetch') {
     return c.html(<SpoilerFragment {...body} />)

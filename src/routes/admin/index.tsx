@@ -1,5 +1,5 @@
 // オーナー画面 /admin/*。全ページ requireOwner（未ログイン GET は 302 /login、POST は 401、member は 404）。
-// メニューと管理一覧はここ、作成・編集は works / runs / orgs / venues / shops。JS は使わず HTML form の POST だけ。
+// メニューと管理一覧はここ、作成・編集は works / runs / orgs / venues / shops / markets / booths。JS は使わず HTML form の POST だけ。
 
 import { Hono } from 'hono'
 import { requireOwner } from '../../auth/middleware'
@@ -8,6 +8,7 @@ import {
   getAdminOrg,
   getAdminVenue,
   getAdminWork,
+  listAdminMarkets,
   listAdminOrgs,
   listAdminShops,
   listAdminVenues,
@@ -23,6 +24,8 @@ import {
 } from '../../ui/admin'
 import { Menu, MenuItem, TopBar } from '../../ui/components'
 import { shopKindLabels, workKindLabels } from '../../ui/labels'
+import booths from './booths'
+import markets from './markets'
 import merge from './merge'
 import orgs from './orgs'
 import proposals from './proposals'
@@ -108,11 +111,18 @@ admin.get('/', (c) =>
           <MenuItem label="販売先を追加" href="/admin/shops/new" />
         </Menu>
       </div>
+      <div class="sect">
+        <h2>出店</h2>
+        <Menu>
+          <MenuItem label="マーケットの一覧" href="/admin/markets" />
+          <MenuItem label="マーケットを追加" href="/admin/markets/new" />
+        </Menu>
+      </div>
     </AdminPage>,
   ),
 )
 
-// 管理一覧 4 つ。統合済みの行も出し、note に統合先を書く
+// 管理一覧 5 つ。統合済みの行も出し、note に統合先を書く
 const listPage = (p: {
   label: string
   base: string
@@ -252,12 +262,33 @@ admin.get('/shops', async (c) => {
   )
 })
 
+// マーケット。統合は無い。開催回は編集ページの節に出す
+admin.get('/markets', async (c) => {
+  const q = c.req.query('q') ?? ''
+  const page = toPage(c.req.query('page'))
+  const { items, hasNext } = await listAdminMarkets(c.get('db'), { q, page })
+  const rows = items.map((m) => ({ href: `/admin/markets/${m.id}`, label: m.name }))
+  return c.html(
+    listPage({
+      label: 'マーケット',
+      base: '/admin/markets',
+      newHref: '/admin/markets/new',
+      q,
+      page,
+      hasNext,
+      rows,
+    }),
+  )
+})
+
 admin.route('/', works)
 admin.route('/', merge)
 admin.route('/', runs)
 admin.route('/', orgs)
 admin.route('/', venues)
 admin.route('/', shops)
+admin.route('/', markets)
+admin.route('/', booths)
 admin.route('/', tokens)
 admin.route('/', requests)
 admin.route('/', proposals)
