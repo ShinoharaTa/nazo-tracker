@@ -171,7 +171,7 @@ describe('cleanJpeg: 正常な JPEG', () => {
   })
 
   it('progressive（SOF2・複数スキャン・スキャンの間の DHT）: 幅・高さが合い、最初の SOS 以降はそのまま', () => {
-    const tail = bytes(sos(0, 0), SCAN, DHT_AC, COM, sos(1, 63), SCAN, EOI)
+    const tail = bytes(sos(0, 0), SCAN, DHT_AC, sos(1, 63), SCAN, EOI)
     const input = bytes(SOI, APP0_JFIF, exifGps(), DQT, sof(0xc2, 640, 480), DHT_DC, tail)
     const r = cleaned(input)
     expect([r.width, r.height]).toEqual([640, 480])
@@ -179,7 +179,7 @@ describe('cleanJpeg: 正常な JPEG', () => {
     expectJpegShape(r.bytes)
   })
 
-  it('DRI とスキャン中の RSTn は残す（RSTn を見るのは SOS より前だけ）', () => {
+  it('DRI とスキャンのデータ中の RSTn は残す', () => {
     const dri = seg(0xdd, bytes(u16(1)))
     const input = bytes(
       SOI,
@@ -361,9 +361,6 @@ describe('cleanJpeg: 不合格', () => {
     ['HTML', bytes('<!doctype html><html><body>x</body></html>')],
     ['SOI が無い（APP0 から始まる）', BASE.subarray(2)],
     ['先頭が FF D8 で 3 バイト目が FF でない', bytes(0xff, 0xd8, 0x00, BASE.subarray(3))],
-    ['先頭だけ JPEG で末尾が違う', bytes(BASE.subarray(0, -2), 'tail')],
-    // ポリグロット: EOI の後ろに ZIP などが続く物は末尾で落ちる
-    ['EOI の後ろに別のデータ', bytes(BASE, 'PK', 3, 4, 'zip-body')],
   ])('%s → not_jpeg', (_, input) => {
     expect(reason(input)).toBe('not_jpeg')
   })
@@ -421,7 +418,7 @@ describe('cleanJpeg: 不合格', () => {
     expect(reason(bytes(SOI, DQT, 0x00, sof(0xc0, 8, 8), sos(), SCAN, EOI))).toBe('bad_segment')
   })
 
-  it('SOS のヘッダが末尾の EOI に食い込む → bad_segment', () => {
+  it('SOS のヘッダが EOI に食い込む（スキャンのデータが無いまま終わる）→ bad_segment', () => {
     expect(reason(bytes(SOI, DQT, sof(0xc0, 8, 8), 0xff, 0xda, 0x00, 0x04, 0xff, 0xd9))).toBe(
       'bad_segment',
     )
@@ -461,11 +458,35 @@ describe('cleanJpeg: 不合格', () => {
   })
 })
 
-describe('cleanJpeg: 計画書の範囲で残る物', () => {
-  // SOS 以降は読まずにそのまま残す（計画 §4）。EOI の後ろに FF D9 で終わる別の JPEG が付いた物
-  // （MPF の 2 枚目、ポリグロット）は末尾の検査を通り、後ろの部分も残る
-  it('EOI の後ろに FF D9 で終わる別の JPEG が付いた物: 先頭の MPF の APP2 は落ちるが、後ろの部分は残る', () => {
-    const second = bytes(SOI, DQT, sof(0xc0, 8, 8), DHT_DC, DHT_AC, sos(), SCAN, EOI)
+describe('cleanJpeg: 最初の EOI で切る', () => {
+  const second = bytes(
+    SOI,
+    APP0_JFIF,
+    exifGps(),
+    DQT,
+    sof(0xc0, 8, 8),
+    DHT_DC,
+    DHT_AC,
+    sos(),
+    SCAN,
+    EOI,
+  )
+  const noLeak = (out: Uint8Array) => {
+    expect(has(out, 'Exif')).toBe(false)
+    expect(has(out, [0x88, 0x25, 0x00, 0x04])).toBe(false)
+    expect(has(out, GPS_LAT.flatMap(u32))).toBe(false)
+    // 2 枚目の SOI が無い: 出力の SOI は先頭の 1 つだけ
+    expect(indexOf(out.subarray(2), SOI)).toBe(-1)
+  }
+
+  it('連結した 2 つの JPEG（2 枚目に GPS 入りの EXIF）→ 1 枚目だけ', () => {
+    expect(has(second, 'Exif')).toBe(true)
+    const r = cleaned(bytes(BASE, second))
+    expect(r.bytes).toEqual(BASE)
+    noLeak(r.bytes)
+  })
+
+  it('MPF（APP2 の MPF + EOI の後ろに 2 枚目）→ MPF の APP2 も 2 枚目も落ちる', () => {
     const input = bytes(
       SOI,
       APP0_JFIF,
@@ -480,7 +501,176 @@ describe('cleanJpeg: 計画書の範囲で残る物', () => {
       second,
     )
     const r = cleaned(input)
+    expect(r.bytes).toEqual(BASE)
     expect(has(r.bytes, 'MPF\0')).toBe(false)
-    expect(r.bytes).toEqual(bytes(BASE, second))
+    noLeak(r.bytes)
+  })
+
+  it.each([
+    ['HTML の断片', bytes('<script>alert(1)</script>')],
+    ['ZIP', bytes('PK', 3, 4, 'zip-body')],
+    ['FF D9 で終わらないゴミ', bytes(0xff, 0x00, 0x12, 0xff)],
+    ['もう 1 つの EOI', bytes(EOI)],
+  ])('EOI の後ろの %s は出力に残らない', (_, trailer) => {
+    const r = cleaned(bytes(BASE, trailer))
+    expect(r.bytes).toEqual(BASE)
+    expect(has(r.bytes, '<script>')).toBe(false)
+  })
+
+  it('progressive のスキャンの間の COM / APP1 は落とし、スキャンと DHT は残す（スキャンの数は同じ）', () => {
+    const input = bytes(
+      SOI,
+      APP0_JFIF,
+      DQT,
+      sof(0xc2, 640, 480),
+      DHT_DC,
+      sos(0, 0),
+      SCAN,
+      COM,
+      exifGps(),
+      DHT_AC,
+      XMP,
+      sos(1, 63),
+      SCAN,
+      seg(0xe2, bytes('MPF\0', 'x')),
+      ICC,
+      EOI,
+    )
+    const r = cleaned(input)
+    expect(r.bytes).toEqual(
+      bytes(
+        SOI,
+        APP0_JFIF,
+        DQT,
+        sof(0xc2, 640, 480),
+        DHT_DC,
+        sos(0, 0),
+        SCAN,
+        DHT_AC,
+        sos(1, 63),
+        SCAN,
+        ICC,
+        EOI,
+      ),
+    )
+    const count = (b: Uint8Array) => {
+      let c = 0
+      for (let i = indexOf(b, bytes(0xff, 0xda)); i !== -1; ) {
+        c++
+        const j = indexOf(b.subarray(i + 2), bytes(0xff, 0xda))
+        i = j === -1 ? -1 : i + 2 + j
+      }
+      return c
+    }
+    // 入力のスキャンは sos(0, 0) と sos(1, 63) の 2 つ（入力の FF DA は EXIF のサムネの中にもあるので数えない）
+    expect(count(r.bytes)).toBe(2)
+    expect(has(r.bytes, 'Exif')).toBe(false)
+    expect(has(r.bytes, 'xmpmeta')).toBe(false)
+    expect(has(r.bytes, 'secret comment')).toBe(false)
+  })
+
+  it('スキャンのデータ中の FF 00・RSTn・fill はデータとして読み飛ばし、本当の EOI で切る', () => {
+    // FF D9 はデータ中には現れない（0xFF の値は FF 00 で書く）。FF 00 の直後の D9 はただのデータ
+    const data = bytes(
+      0x12,
+      0xff,
+      0x00,
+      0xd9,
+      0x34,
+      0xff,
+      0xd0,
+      0x56,
+      0xff,
+      0xff,
+      0xd1,
+      0xff,
+      0x00,
+      0xff,
+      0x00,
+      0xd9,
+      0xff,
+      0xd7,
+    )
+    const input = bytes(
+      SOI,
+      DQT,
+      sof(0xc0, 8, 8),
+      DHT_DC,
+      DHT_AC,
+      sos(),
+      data,
+      0xff,
+      0xff,
+      EOI,
+      second,
+    )
+    const r = cleaned(input)
+    // EOI の前の fill は落とす
+    expect(r.bytes).toEqual(bytes(SOI, DQT, sof(0xc0, 8, 8), DHT_DC, DHT_AC, sos(), data, EOI))
+    noLeak(r.bytes)
+  })
+
+  it.each([
+    ['EOI が無い', BASE.subarray(0, -2)],
+    ['EOI の代わりにゴミ', bytes(BASE.subarray(0, -2), 'tail')],
+    ['データが FF で終わる', bytes(BASE.subarray(0, -2), 0xff)],
+    ['データが FF FF で終わる', bytes(BASE.subarray(0, -2), 0xff, 0xff)],
+    ['2 つ目のスキャンの途中で終わる', bytes(BASE.subarray(0, -2), sos(), SCAN)],
+  ])('%s → bad_segment', (_, input) => {
+    expect(cleanJpeg(input, 1600)).toEqual({ ok: false, reason: 'bad_segment' })
+  })
+
+  it('SOS の後ろの SOF → multiple_frames、SOI → bad_segment', () => {
+    const before = bytes(SOI, DQT, sof(0xc0, 8, 8), DHT_DC, DHT_AC, sos(), SCAN)
+    expect(cleanJpeg(bytes(before, sof(0xc0, 8, 8), sos(), SCAN, EOI), 1600)).toEqual({
+      ok: false,
+      reason: 'multiple_frames',
+    })
+    expect(cleanJpeg(bytes(before, SOI, sos(), SCAN, EOI), 1600)).toEqual({
+      ok: false,
+      reason: 'bad_segment',
+    })
+  })
+})
+
+describe('cleanJpeg: JFIF のサムネ', () => {
+  const rest = bytes(DQT, sof(0xc0, 8, 8), DHT_DC, DHT_AC, sos(), SCAN, EOI)
+  // 版 1.02・単位 dpi・密度 72x96
+  const head = bytes('JFIF\0', 1, 2, 1, u16(72), u16(96))
+  const standard = bytes(0xff, 0xe0, u16(16), head, 0, 0)
+
+  it('サムネ入り（2x1、RGB 6 バイト）→ サムネを落とし、先頭の値はそのままの長さ 16', () => {
+    const input = bytes(SOI, seg(0xe0, bytes(head, 2, 1, 'THUMB!')), rest)
+    const r = cleaned(input)
+    expect(has(input, 'THUMB!')).toBe(true)
+    expect(has(r.bytes, 'THUMB!')).toBe(false)
+    expect(r.bytes).toEqual(bytes(SOI, standard, rest))
+    expect([...r.bytes.subarray(4, 6)]).toEqual([0, 16])
+  })
+
+  it('長さ 16 でサムネの縦横だけ 0 以外 → 0 に書き換える', () => {
+    expect(cleaned(bytes(SOI, seg(0xe0, bytes(head, 3, 3)), rest)).bytes).toEqual(
+      bytes(SOI, standard, rest),
+    )
+  })
+
+  it('縦横 0 で後ろに余分なバイト → 長さ 16 に切る', () => {
+    expect(cleaned(bytes(SOI, seg(0xe0, bytes(head, 0, 0, 'extra')), rest)).bytes).toEqual(
+      bytes(SOI, standard, rest),
+    )
+  })
+
+  it('標準形はそのまま、長さ 16 未満の JFIF は落とす', () => {
+    expect(cleaned(bytes(SOI, standard, rest)).bytes).toEqual(bytes(SOI, standard, rest))
+    expect(cleaned(bytes(SOI, seg(0xe0, bytes('JFIF\0', 1, 2)), rest)).bytes).toEqual(
+      bytes(SOI, rest),
+    )
+  })
+
+  it('入力を書き換えない（書き換えた APP0 は別の配列）', () => {
+    const input = bytes(SOI, seg(0xe0, bytes(head, 2, 1, 'THUMB!')), rest)
+    const copy = input.slice()
+    cleaned(input)
+    expect(input).toEqual(copy)
   })
 })
