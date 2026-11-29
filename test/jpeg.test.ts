@@ -1028,3 +1028,109 @@ describe('cleanJpeg: 冪等', () => {
     expectOnlyAllowed(once)
   })
 })
+
+describe('cleanJpeg: SOS ヘッダの値', () => {
+  const reason = (input: Uint8Array) => {
+    const r = cleanJpeg(input, 1600)
+    return r.ok ? 'ok' : r.reason
+  }
+  // SOF0（baseline）か SOF2（progressive）、成分 id 1 の 1 成分
+  const withSos = (sofMarker: number, payload: Uint8Array) =>
+    bytes(SOI, DQT, sof(sofMarker, 8, 8), DHT_DC, DHT_AC, seg(0xda, payload), SCAN, EOI)
+  // Ns 1・Cs・Td/Ta・Ss・Se・Ah/Al
+  const one = (cs: number, tdta: number, ss: number, se: number, ahal: number) =>
+    bytes(1, cs, tdta, ss, se, ahal)
+
+  it.each([
+    ['baseline の標準', 0xc0, one(1, 0x00, 0, 63, 0), 'ok'],
+    ['SOF1 も baseline と同じ', 0xc1, one(1, 0x33, 0, 63, 0), 'ok'],
+    ['Cs が SOF に無い', 0xc0, one(2, 0x00, 0, 63, 0), 'bad_segment'],
+    ['Td 4', 0xc0, one(1, 0x40, 0, 63, 0), 'bad_segment'],
+    ['Ta 4', 0xc0, one(1, 0x04, 0, 63, 0), 'bad_segment'],
+    ['baseline で Ss 1', 0xc0, one(1, 0x00, 1, 63, 0), 'bad_segment'],
+    ['baseline で Se 62', 0xc0, one(1, 0x00, 0, 62, 0), 'bad_segment'],
+    ['baseline で Ah 1', 0xc0, one(1, 0x00, 0, 63, 0x10), 'bad_segment'],
+    ['baseline で Al 1', 0xc0, one(1, 0x00, 0, 63, 0x01), 'bad_segment'],
+    ['progressive の DC', 0xc2, one(1, 0x00, 0, 0, 0x01), 'ok'],
+    ['progressive の AC', 0xc2, one(1, 0x00, 1, 63, 0x21), 'ok'],
+    ['progressive で Ah / Al 13', 0xc2, one(1, 0x00, 1, 5, 0xdd), 'ok'],
+    ['progressive で Ah 14', 0xc2, one(1, 0x00, 1, 5, 0xe0), 'bad_segment'],
+    ['progressive で Al 14', 0xc2, one(1, 0x00, 1, 5, 0x0e), 'bad_segment'],
+    ['progressive で Se 64', 0xc2, one(1, 0x00, 1, 64, 0), 'bad_segment'],
+    ['progressive で Ss 64', 0xc2, one(1, 0x00, 64, 64, 0), 'bad_segment'],
+    ['progressive で Ss > Se', 0xc2, one(1, 0x00, 6, 5, 0), 'bad_segment'],
+  ])('%s → %s', (_, sofMarker, payload, want) => {
+    expect(reason(withSos(sofMarker, payload))).toBe(want)
+  })
+
+  it('3 成分: Cs は SOF の id のどれかで、同じ SOS の中で重複しない', () => {
+    const sos3 = (a: number, b: number, c: number) =>
+      seg(0xda, bytes(3, a, 0x00, b, 0x11, c, 0x11, 0, 63, 0))
+    // YUV420 の SOS より前
+    const head = YUV420.subarray(0, YUV420.length - SOS_420.length - 4)
+    expect(reason(bytes(head, sos3(1, 2, 3), 0x00, 0x0f, EOI))).toBe('ok')
+    expect(reason(bytes(head, sos3(3, 1, 2), 0x00, 0x0f, EOI))).toBe('ok')
+    expect(reason(bytes(head, sos3(1, 2, 2), 0x00, 0x0f, EOI))).toBe('bad_segment')
+    expect(reason(bytes(head, sos3(1, 1, 3), 0x00, 0x0f, EOI))).toBe('bad_segment')
+    expect(reason(bytes(head, sos3(1, 2, 4), 0x00, 0x0f, EOI))).toBe('bad_segment')
+  })
+})
+
+describe('cleanJpeg: fill と 0xFF の密度の上限', () => {
+  const reason = (input: Uint8Array) => {
+    const r = cleanJpeg(input, 1600)
+    return r.ok ? 'ok' : r.reason
+  }
+  const ffs = (k: number) => new Array(k).fill(0xff)
+  const head = bytes(SOI, DQT, sof(0xc0, 8, 8), DHT_DC, DHT_AC, sos())
+  const repeat = (unit: number[], size: number) => {
+    const out = new Uint8Array(size - (size % unit.length))
+    for (let i = 0; i < out.length; i += unit.length) out.set(unit, i)
+    return out
+  }
+
+  it('セグメントの前の fill は 16 個まで', () => {
+    const at = (k: number) =>
+      bytes(SOI, ffs(k), DQT, sof(0xc0, 8, 8), DHT_DC, DHT_AC, sos(), SCAN, EOI)
+    expect(reason(at(16))).toBe('ok')
+    expect(reason(at(17))).toBe('bad_segment')
+  })
+
+  it('スキャンのデータ中の fill（RSTn の前・EOI の前）も 16 個まで', () => {
+    expect(reason(bytes(head, SCAN, ffs(16), 0xff, 0xd0, SCAN, EOI))).toBe('ok')
+    expect(reason(bytes(head, SCAN, ffs(17), 0xff, 0xd0, SCAN, EOI))).toBe('bad_segment')
+    expect(reason(bytes(head, SCAN, ffs(16), EOI))).toBe('ok')
+    expect(reason(bytes(head, SCAN, ffs(17), EOI))).toBe('bad_segment')
+    // 2MB の fill は 17 個目で落ちる
+    expect(reason(bytes(head, SCAN, new Uint8Array(2 * 1024 * 1024).fill(0xff), EOI))).toBe(
+      'bad_segment',
+    )
+  })
+
+  // データが FF 00（か RSTn）だけのとき、c 個目の時点で読んだバイト数は 2c - 1。
+  // 上限 1024 + (2c - 1) / 16 を満たす最大の c は 1170
+  it.each([
+    ['FF 00', [0xff, 0x00]],
+    ['RSTn', [0xff, 0xd0]],
+  ])('データが %s だけ: 1170 個は通り、1171 個は不合格', (_, unit) => {
+    expect(reason(bytes(head, repeat(unit, 2 * 1170), EOI))).toBe('ok')
+    expect(reason(bytes(head, repeat(unit, 2 * 1171), EOI))).toBe('bad_segment')
+  })
+
+  it('17 バイトに 1 つの FF 00 なら 2MB でも通る', () => {
+    const unit = [...new Array(15).fill(0x12), 0xff, 0x00]
+    expect(reason(bytes(head, repeat(unit, 2 * 1024 * 1024), EOI))).toBe('ok')
+  })
+
+  it.each([
+    ['全部 FF 00', [0xff, 0x00]],
+    ['全部 RSTn', [0xff, 0xd3]],
+    ['4 バイトごとに RSTn', [0x01, 0x02, 0xff, 0xd0]],
+    [
+      '15 バイトごとに FF 00（比 1/16 をわずかに超える）',
+      [...new Array(13).fill(0x12), 0xff, 0x00],
+    ],
+  ])('2MB の%s → bad_segment', (_, unit) => {
+    expect(reason(bytes(head, repeat(unit, 2 * 1024 * 1024), EOI))).toBe('bad_segment')
+  })
+})

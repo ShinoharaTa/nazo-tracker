@@ -16,7 +16,8 @@ export type JpegReject =
   | 'not_jpeg'
   // セグメントの並び・中身の形が壊れている（EOI に着く前に切れた・長さが 2 未満・長さが実サイズを超える・
   // セグメントの位置に RSTn / SOI・SOS の前に EOI・SOF / SOS / DRI / DQT / DHT の長さや値が合わない・
-  // SOS の前に DQT / DHT が無い・スキャンのデータが空・セグメントやスキャンが多すぎる）
+  // SOS の前に DQT / DHT が無い・スキャンのデータが空・セグメントやスキャンが多すぎる・
+  // fill が 16 個を超える・スキャンのデータ中の FF 00 / RSTn が多すぎる）
   | 'bad_segment'
   // 受け入れない種類のマーカー（SOF0/1/2 以外の SOF・Adobe の APP14・DAC・DNL・DHP・EXP・JPGn など）
   | 'unsupported_marker'
@@ -44,6 +45,13 @@ const ADOBE = ascii('Adobe')
 const MAX_SEGMENTS = 512
 // スキャン（SOS）の数の上限。progressive でも 10 前後
 const MAX_SCANS = 64
+// 連続する 0xFF の詰め物（fill）の上限。エンコーダは普通出さない（JPEG の仕様上は何個でも置けるが、通さない）
+const MAX_FILL = 16
+// スキャンのデータ中の「0xFF で始まる並び」（FF 00・RSTn・fill を合わせた数）の上限は SCAN_FF_BASE + データのバイト数 / SCAN_FF_RATIO。
+// 実データでは FF 00 は約 1/256 バイト、RSTn は MCU 行ごと程度なので、正当なファイルはこの上限の 1 割にも届かない。
+// FF 00 や RSTn だけを詰めた作為的な入力は、走査の途中で超えた時点で落とす（1 回ごとの探索が重く、2MB で 10ms を超えるため）
+const SCAN_FF_BASE = 1024
+const SCAN_FF_RATIO = 16
 
 // JFIF の APP0 のうち、サムネを除いた先頭（識別子 5・版 2・単位 1・密度 4）の長さ。標準形はこれ + サムネの縦横 2 = 長さ 16
 const JFIF_HEAD = 12
@@ -115,6 +123,9 @@ export const cleanJpeg = (bytes: Uint8Array, maxEdge: number): CleanJpeg => {
   let width = 0
   let height = 0
   let components = 0
+  let progressive = false
+  // SOF の成分 id（SOS の Cs と突き合わせる）
+  const componentIds: number[] = []
   let dqts = 0
   let dhts = 0
   let scans = 0
@@ -123,8 +134,11 @@ export const cleanJpeg = (bytes: Uint8Array, maxEdge: number): CleanJpeg => {
   for (;;) {
     if (++segments > MAX_SEGMENTS) return reject('bad_segment')
     if (p >= n || bytes[p] !== 0xff) return reject('bad_segment')
-    // マーカーの前の 0xFF は詰め物（何個でも置ける）。最後の 0xFF からを 1 つのマーカーとして残す
-    while (p < n && bytes[p] === 0xff) p++
+    // マーカーの前の 0xFF は詰め物（MAX_FILL 個まで）。最後の 0xFF からを 1 つのマーカーとして残す
+    const fillFrom = p
+    while (p < n && bytes[p] === 0xff) {
+      if (++p - fillFrom > MAX_FILL + 1) return reject('bad_segment')
+    }
     if (p >= n) return reject('bad_segment')
     const start = p - 1
     const m = bytes[p]
@@ -151,8 +165,26 @@ export const cleanJpeg = (bytes: Uint8Array, maxEdge: number): CleanJpeg => {
       // 成分数 Ns は 1〜SOF の成分数、長さ = 6 + 2 × Ns
       const ns = len >= 3 ? bytes[body] : 0
       if (ns < 1 || ns > components || len !== 6 + 2 * ns) return reject('bad_segment')
+      // 成分ごと: Cs は SOF の成分 id のどれかで、同じ SOS の中で重複しない。Td / Ta（ハフマン表の番号）は 0〜3
+      for (let i = 0; i < ns; i++) {
+        const c = body + 1 + 2 * i
+        const cs = bytes[c]
+        if (!componentIds.includes(cs)) return reject('bad_segment')
+        for (let j = 0; j < i; j++) if (bytes[body + 1 + 2 * j] === cs) return reject('bad_segment')
+        if (bytes[c + 1] >> 4 > 3 || (bytes[c + 1] & 0x0f) > 3) return reject('bad_segment')
+      }
+      // Ss・Se は 0〜63 で Ss ≤ Se、Ah・Al は 0〜13。baseline（SOF0 / SOF1）は Ss = 0・Se = 63・Ah = Al = 0
+      const ss = bytes[end - 3]
+      const se = bytes[end - 2]
+      const ah = bytes[end - 1] >> 4
+      const al = bytes[end - 1] & 0x0f
+      if (se > 63 || ss > se || ah > 13 || al > 13) return reject('bad_segment')
+      if (!progressive && (ss !== 0 || se !== 63 || ah !== 0 || al !== 0))
+        return reject('bad_segment')
       // スキャンのデータ: 0xFF の後ろが 00（詰め物）・RSTn・0xFF（fill）ならデータの続き、それ以外のマーカーで終わる
       let q = end
+      // データ中の 0xFF で始まる並びの数（SCAN_FF_BASE + 読んだバイト数 / SCAN_FF_RATIO を超えたら落とす）
+      let ffs = 0
       for (;;) {
         // 次の 0xFF を探す。近く（32 バイト）は自前で見て、無ければ indexOf で飛ぶ
         // （indexOf だけだと FF 00 / RSTn が詰まった入力で呼び出しが 100 万回を超えて遅い。2MB で 25ms → 6ms）
@@ -162,10 +194,13 @@ export const cleanJpeg = (bytes: Uint8Array, maxEdge: number): CleanJpeg => {
         if (ff === near) ff = bytes.indexOf(0xff, near)
         if (ff === -1 || ff >= n) return reject('bad_segment')
         let k = ff + 1
-        while (k < n && bytes[k] === 0xff) k++
+        while (k < n && bytes[k] === 0xff) {
+          if (++k - ff > MAX_FILL + 1) return reject('bad_segment')
+        }
         if (k >= n) return reject('bad_segment')
         const next = bytes[k]
         if (next === 0x00 || (next >= 0xd0 && next <= 0xd7)) {
+          if (++ffs > SCAN_FF_BASE + (k - end) / SCAN_FF_RATIO) return reject('bad_segment')
           q = k + 1
           continue
         }
@@ -192,6 +227,7 @@ export const cleanJpeg = (bytes: Uint8Array, maxEdge: number): CleanJpeg => {
         const h = bytes[c + 1] >> 4
         const v = bytes[c + 1] & 0x0f
         if (h < 1 || h > 4 || v < 1 || v > 4 || bytes[c + 2] > 3) return reject('bad_segment')
+        componentIds.push(bytes[c])
       }
       height = (bytes[body + 1] << 8) | bytes[body + 2]
       width = (bytes[body + 3] << 8) | bytes[body + 4]
@@ -199,6 +235,7 @@ export const cleanJpeg = (bytes: Uint8Array, maxEdge: number): CleanJpeg => {
       // 寸法は SOF を読んだ時点で判定し、超えていれば最後まで歩かない
       if (!(Math.max(width, height) <= maxEdge)) return reject('too_large')
       components = nf
+      progressive = m === 0xc2
       keep(start, end)
     } else if (m >= 0xc3 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
       // SOF3（lossless）・SOF5〜7（hierarchical）・SOF9〜15（算術符号）は受け入れない
