@@ -51,7 +51,7 @@ describe('HTML の応答に CSP が付く', () => {
   it('招待リンク /f/<code> は Referrer-Policy と CSP の両方', async () => {
     const res = await get(`/f/${randomCode(16)}`)
     expect(res.status).toBe(200)
-    expect(res.headers.get('Referrer-Policy')).toBe('no-referrer')
+    expect(res.headers.get('Referrer-Policy')).toBe('same-origin')
     expect(res.headers.get('Content-Security-Policy')).toBe(IMG_SRC_CSP)
   })
 })

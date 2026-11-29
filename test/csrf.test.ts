@@ -175,7 +175,7 @@ describe('Sec-Fetch-Site: same-origin か、Origin が APP_ORIGIN と一致す�
     expect(await codeOf(userId)).toBeNull()
   })
 
-  describe('Origin: null（/f/* は Referrer-Policy: no-referrer なので、そこからのフォーム POST はこれで届く）', () => {
+  describe('/f/* からのフォーム POST（Referrer-Policy: same-origin）', () => {
     const inviter = async (subject: string) => {
       const u = await loginAs(env, { subject })
       const code = randomCode(16)
@@ -215,6 +215,36 @@ describe('Sec-Fetch-Site: same-origin か、Origin が APP_ORIGIN と一致す�
       }
       expect(await requestsBetween(me.userId, inv.userId)).toHaveLength(0)
     })
+
+    it('Origin が APP_ORIGIN と一致すれば Sec-Fetch-Site が無くても（古いブラウザ相当）通り、申請が 1 行できる', async () => {
+      const me = await loginAs(env, { subject: 'csrf-old-me' })
+      const inv = await inviter('csrf-old-inv')
+      const res = await post(`/f/${inv.code}/request`, {
+        cookie: me.cookie,
+        contentType: FORM,
+        headers: { Origin: ORIGIN },
+      })
+      expect(res.status).toBe(302)
+      expect(await requestsBetween(me.userId, inv.userId)).toHaveLength(1)
+    })
+  })
+})
+
+describe('APP_ORIGIN の末尾の /', () => {
+  const app2 = new Hono<AppEnv>()
+  app2.use('*', csrf)
+  app2.all('*', (c) => c.text('ok'))
+  const e = { ...env, APP_ORIGIN: `${ORIGIN}/` }
+  const postWith = (origin: string) =>
+    app2.request('/x', { method: 'POST', headers: { 'Content-Type': FORM, Origin: origin } }, e)
+
+  it('末尾に / が付いていても、同一 Origin の POST は通る', async () => {
+    const res = await postWith(ORIGIN)
+    expect(res.status).toBe(200)
+  })
+
+  it('末尾に / が付いていても、別 Origin の POST は 403', async () => {
+    await expectForbidden(await postWith(EVIL))
   })
 })
 

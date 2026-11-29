@@ -89,7 +89,7 @@ const blockOf = (from: string, to: string) =>
 const expectInviteHeaders = (res: Response) => {
   expect(res.headers.get('cache-control')).toBe('private, no-store')
   expect(res.headers.get('x-robots-tag')).toBe('noindex')
-  expect(res.headers.get('referrer-policy')).toBe('no-referrer')
+  expect(res.headers.get('referrer-policy')).toBe('same-origin')
 }
 
 // D1 への問い合わせを数える env（prepare / batch / exec を数える）
