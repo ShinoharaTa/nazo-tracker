@@ -4,23 +4,27 @@
 // - schema の `import * as` / `export *` は全ファイルで違反（全テーブルを持ち出せる。src/db/client.ts も schema を渡さない）。
 // - dynamic `import()` / `require()` は全ファイルで違反（静的 import の検査をすり抜けるので。`typeof import()` の型も含む）。
 // - drizzle の内部 `db._.fullSchema` / `db._.schema` は全ファイルで違反。
-// - 許可リストのファイルでも、schema の禁止語を `export { … } from` で再輸出したら違反。
+// - 許可リストのファイルでも、schema の禁止語を `export { … } from` / `export { … }` で再輸出したら違反。
 // - フレンドの射影（vFriendAttempt）は許可リストのファイルでも src/db/scoped.ts 以外は違反。
 // - 許可リスト外では、文字列中の生 SQL で FROM / JOIN / UPDATE / INTO の後ろに記録系の表名・ビュー名があっても違反。
 //   生 SQL の v_friend_attempt は許可リストのファイルでも src/db/scoped.ts 以外は違反。
 // - ネタバレ本文・エクスポートの型と部品（下の namedOnly の表）は、import / re-export してよいファイルを名前で絞る。
 //   import 元は問わず元の名前（`as` の左側）で見るので、別名 import・別ファイル経由の再輸出も落ちる。
 //   src/db/scoped と src/ui/spoiler の `import * as` / `export *` は、表のどこにも出ないファイルでは違反。
-// - own().getSpoiler の呼び出しは src/db/scoped.ts と src/routes/records.tsx 以外では違反（戻り値の型は import なしで使えるので）。
+// - own().getSpoiler / own().exportPart の語は下の callOnly の表のファイル以外では違反（戻り値の型は import なしで使えるので）。
+// - agent / admin 側（noScoped の表）からの src/db/scoped の import は違反（記録系は 403。docs/design.md §6.4）。
+// - 実ツリーで走るとき（または --tables）は、表に書いた名前が定義元に在ること・表に書いたファイルが在ることも確かめる。
 // 引数でルートを差し替えられる（test/check-scoped-negative.mjs が一時ディレクトリで陰性を確かめる）。
 
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const root = process.argv[2]
-  ? resolve(process.argv[2])
-  : resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const args = process.argv.slice(2)
+const rootArg = args.find((a) => !a.startsWith('--'))
+const root = rootArg ? resolve(rootArg) : resolve(dirname(fileURLToPath(import.meta.url)), '..')
+// 一時ディレクトリの陰性テストは表のファイルを揃えないので、既定では実ツリーのときだけ見る
+const checkTables = !rootArg || args.includes('--tables')
 const schemaPath = join(root, 'src/db/schema')
 
 const forbidden = new Set([
@@ -102,8 +106,12 @@ const namedRe =
 // import * as X from '…' / import d, * as X from '…' / export * from '…' / export * as X from '…'
 const starRe =
   /\b(?:import|export)\s+(?:type\s+)?(?:[\w$]+\s*,\s*)?\*\s*(?:as\s+[\w$]+\s+)?from\s*['"]([^'"]+)['"]/g
-// import() / require()（typeof import('…') の型も含む）
-const dynamicRe = /\bimport\s*\(|\brequire\s*\(/
+// export { a, b as c }（from なし。許可リストのファイルが import した表をそのまま出す）
+const localExportRe = /\bexport\s+(?:type\s+)?\{([^}]*)\}(?!\s*from\b)/g
+// import '…' / … from '…' の指定子（agent / admin 側の import 元を見る）
+const specRe = /\bfrom\s*['"]([^'"]+)['"]|\bimport\s*['"]([^'"]+)['"]/g
+// import() / require()（typeof import('…') の型も含む。f.import(…) / f.require(…) などのメソッドは除く）
+const dynamicRe = /(?<![\w$.])import\s*\(|(?<![\w$.])require\s*\(/
 // drizzle の内部（db._.fullSchema で schema を引ける）
 const drizzleInternalRe = /\._\.(fullSchema|schema)\b/
 
@@ -132,11 +140,35 @@ const namedOnly = new Map([
   ['OwnExportAttempt', exportFiles],
   ['OwnExportWish', exportFiles],
 ])
+// namedOnly の名前の定義元（表が古くなっていないかの確認に使う）
+const definedIn = new Map([
+  ['OwnSpoiler', 'src/db/scoped.ts'],
+  ['spoilerResponse', 'src/ui/spoiler.tsx'],
+  ['SpoilerFragment', 'src/ui/spoiler.tsx'],
+  ['SpoilerPage', 'src/ui/spoiler.tsx'],
+  ['spoilerHeaders', 'src/ui/spoiler.tsx'],
+  ['OwnExportAttempt', 'src/db/scoped.ts'],
+  ['OwnExportWish', 'src/db/scoped.ts'],
+])
 // 表のどこかに出るファイル（src/db/scoped・src/ui/spoiler の star を許す）
 const namedFiles = new Set([...namedOnly.values()].flat())
-// own().getSpoiler を呼んでよいファイル（戻り値の OwnSpoiler は import なしで推論で使える）
-const getSpoilerAllowed = ['src/db/scoped.ts', 'src/routes/records.tsx']
-const getSpoilerRe = /\bgetSpoiler\b/
+// 語 → 書いてよいファイル。own() のメソッドで、戻り値の型は import なしで推論や
+// `OwnRepo['exportPart']` で使えるので、名前そのものを絞る（定義元は src/db/scoped.ts）
+const callOnly = new Map([
+  // ネタバレ本文（OwnSpoiler）を返す
+  ['getSpoiler', ['src/db/scoped.ts', 'src/routes/records.tsx']],
+  // spoiler: true でネタバレメモを返す。エクスポートのルートだけが呼ぶ
+  ['exportPart', ['src/db/scoped.ts', 'src/routes/ui.tsx']],
+])
+// src/db/scoped を import してはいけない agent / admin 側（ディレクトリは / で終える）
+const noScoped = [
+  'src/routes/api-agent.ts',
+  'src/routes/api-admin.ts',
+  'src/routes/admin/',
+  'src/pipeline/',
+  'src/admin/',
+]
+const inNoScoped = (rel) => noScoped.some((p) => (p.endsWith('/') ? rel.startsWith(p) : rel === p))
 
 const resolvesTo = (file, spec, target) =>
   spec.startsWith('.') &&
@@ -177,22 +209,73 @@ const importsOf = (file, src, target) => {
 const allNamed = (src) => [...new Set([...src.matchAll(namedRe)].flatMap((m) => namesIn(m[2])))]
 
 const violations = []
+
+// 表が古くなっていないか（改名・移動で表だけが残ると、その行は何も止めなくなる）
+if (checkTables) {
+  const stale = []
+  const read = (rel) => stripComments(readFileSync(join(root, rel), 'utf8'))
+  const exportsName = (rel, n) =>
+    new RegExp(`\\bexport\\s+(?:const|let|function|class|type|interface)\\s+${n}\\b`).test(
+      read(rel),
+    )
+  const files = [
+    'src/db/schema.ts',
+    ...allowed,
+    ...namedFiles,
+    ...definedIn.values(),
+    ...[...callOnly.values()].flat(),
+  ]
+  for (const f of new Set(files)) if (!existsSync(join(root, f))) stale.push(`${f} が無い`)
+  for (const p of noScoped) if (!existsSync(join(root, p))) stale.push(`${p} が無い`)
+  const has = (f) => existsSync(join(root, f))
+  if (has('src/db/schema.ts')) {
+    for (const n of forbidden)
+      if (!exportsName('src/db/schema.ts', n)) stale.push(`${n} が src/db/schema.ts に無い`)
+    for (const n of forbiddenSql)
+      if (!new RegExp(`['"\`]${n}['"\`]`).test(read('src/db/schema.ts')))
+        stale.push(`表名 ${n} が src/db/schema.ts に無い`)
+  }
+  for (const [n, f] of definedIn)
+    if (has(f) && !exportsName(f, n)) stale.push(`${n} が ${f} に無い`)
+  for (const n of namedOnly.keys())
+    if (!definedIn.has(n)) stale.push(`${n} の定義元が definedIn に無い`)
+  for (const n of callOnly.keys())
+    if (has('src/db/scoped.ts') && !new RegExp(`\\b${n}\\b`).test(read('src/db/scoped.ts')))
+      stale.push(`${n} が src/db/scoped.ts に無い`)
+  for (const s of stale)
+    violations.push(`scripts/check-scoped.mjs の表: ${s}（改名・移動したら表も直す）`)
+}
+
 for (const file of walk(join(root, 'src'))) {
   const rel = relative(root, file)
   const src = stripComments(readFileSync(file, 'utf8'))
   const { star, names, exported } = importsOf(file, src, schemaPath)
-  if (star) violations.push(`${rel}: *（schema 全体。名前付きで import する）`)
-  if (dynamicRe.test(src)) violations.push(`${rel}: dynamic import / require（静的 import を使う）`)
-  if (drizzleInternalRe.test(src)) violations.push(`${rel}: drizzle の内部（db._）`)
+  if (star) violations.push(`${rel}: *（schema 全体）→ 使う名前だけ名前付きで import する`)
+  if (dynamicRe.test(src))
+    violations.push(
+      `${rel}: dynamic import / require は使えません。静的 import にしてください` +
+        '（文字列中の `import(` にも当たります。当たったら言い回しを変える）',
+    )
+  if (drizzleInternalRe.test(src))
+    violations.push(
+      `${rel}: drizzle の内部（db._）→ 表は schema から名前付きで import する（記録系は scopedTo 経由）`,
+    )
   if (!allowed.has(rel)) {
     const hit = names.filter((n) => forbidden.has(n))
-    if (hit.length > 0) violations.push(`${rel}: ${hit.join(', ')}`)
+    if (hit.length > 0)
+      violations.push(
+        `${rel}: ${hit.join(', ')}（記録系テーブル）→ scopedTo / own() のメソッドを使う`,
+      )
     const tables = [...new Set([...src.matchAll(rawSqlRe)].map((m) => m[1].toLowerCase()))]
-    if (tables.length > 0) violations.push(`${rel}: 生 SQL の ${tables.join(', ')}`)
+    if (tables.length > 0)
+      violations.push(`${rel}: 生 SQL の ${tables.join(', ')} → scopedTo / own() のメソッドを使う`)
   } else {
-    const reexported = exported.filter((n) => forbidden.has(n))
+    const local = [...src.matchAll(localExportRe)].flatMap((m) => namesIn(m[1]))
+    const reexported = [...exported, ...local].filter((n) => forbidden.has(n))
     if (reexported.length > 0)
-      violations.push(`${rel}: ${reexported.join(', ')}（schema から再輸出しない）`)
+      violations.push(
+        `${rel}: ${reexported.join(', ')} の再輸出 → 再輸出せず、使う側で scopedTo を通す`,
+      )
     if (rel !== 'src/db/scoped.ts') {
       const hit = names.filter((n) => friendOnly.has(n))
       if (rawFriendSqlRe.test(src)) hit.push('生 SQL の v_friend_attempt')
@@ -208,18 +291,26 @@ for (const file of walk(join(root, 'src'))) {
       violations.push(`${rel}: ${n}（import / re-export できるのは ${files.join('・')}）`)
   }
   if (!namedFiles.has(rel)) {
-    if (importsOf(file, src, scopedPath).star) violations.push(`${rel}: *（scoped 全体）`)
-    if (importsOf(file, src, spoilerPath).star) violations.push(`${rel}: *（ネタバレ部品）`)
+    if (importsOf(file, src, scopedPath).star)
+      violations.push(`${rel}: *（scoped 全体）→ 使う名前だけ名前付きで import する`)
+    if (importsOf(file, src, spoilerPath).star)
+      violations.push(`${rel}: *（ネタバレ部品）→ 使う名前だけ名前付きで import する`)
   }
-  if (!getSpoilerAllowed.includes(rel) && getSpoilerRe.test(src)) {
-    violations.push(`${rel}: getSpoiler（呼べるのは ${getSpoilerAllowed.join('・')}）`)
+  for (const [n, files] of callOnly) {
+    if (!files.includes(rel) && new RegExp(`\\b${n}\\b`).test(src))
+      violations.push(`${rel}: ${n}（書けるのは ${files.join('・')}）`)
+  }
+  if (inNoScoped(rel)) {
+    const specs = [...src.matchAll(specRe)].map((m) => m[1] ?? m[2])
+    if (specs.some((s) => resolvesTo(file, s, scopedPath)))
+      violations.push(`${rel}: src/db/scoped の import（agent / admin 側は記録系を読まない。403）`)
   }
 }
 
 if (violations.length > 0) {
   console.error(
-    '型・ルートを足したときは scripts/check-scoped.mjs の表に 1 行足す（docs/auth.md §6）。' +
-      '記録系テーブル・ネタバレ部品は src/db/scoped.ts（scopedTo）経由で使ってください:',
+    '記録系テーブル・ネタバレ本文は src/db/scoped.ts（scopedTo / own()）経由で使ってください。' +
+      '本当に新しい出口が要るときだけ scripts/check-scoped.mjs の表に足す（レビューで見る。docs/auth.md §6）:',
   )
   for (const v of violations) console.error(`  ${v}`)
   process.exit(1)

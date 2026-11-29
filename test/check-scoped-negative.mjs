@@ -3,22 +3,30 @@
 // 一時ディレクトリに src/ を作り、違反ごとに check-scoped を走らせて exit 1 になることを確かめる。
 
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const script = resolve(dirname(fileURLToPath(import.meta.url)), '../scripts/check-scoped.mjs')
+const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const script = join(repo, 'scripts/check-scoped.mjs')
 
-// files: { 'src/…': 本文 }。src/db/schema.ts は空で置く（import 先の解決に要るだけ）
-const run = (files) => {
+// files: { 'src/…': 本文 }。src/db/schema.ts は空で置く（import 先の解決に要るだけ）。
+// real: 実ツリーの src/ を写してから files で上書きし、remove を消して --tables で走らせる（表が古くなる検査）
+const run = (files, { real = false, remove = [] } = {}) => {
   const dir = mkdtempSync(join(tmpdir(), 'check-scoped-'))
   try {
-    for (const [path, body] of Object.entries({ 'src/db/schema.ts': '', ...files })) {
+    if (real) cpSync(join(repo, 'src'), join(dir, 'src'), { recursive: true })
+    for (const [path, body] of Object.entries({
+      ...(real ? {} : { 'src/db/schema.ts': '' }),
+      ...files,
+    })) {
       mkdirSync(dirname(join(dir, path)), { recursive: true })
       writeFileSync(join(dir, path), body)
     }
-    return spawnSync(process.execPath, [script, dir], { encoding: 'utf8' }).status
+    for (const path of remove) rmSync(join(dir, path), { recursive: true, force: true })
+    const argv = real ? [script, dir, '--tables'] : [script, dir]
+    return spawnSync(process.execPath, argv, { encoding: 'utf8' }).status
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -157,6 +165,52 @@ const cases = [
     { 'src/routes/x.ts': "import d, { OwnSpoiler } from '../db/scoped'" },
     1,
   ],
+  [
+    "exportPart の戻り値の型を UI で使う（OwnRepo['exportPart']）",
+    {
+      'src/ui/x.tsx': [
+        "import type { OwnRepo } from '../db/scoped'",
+        "type A = Awaited<ReturnType<OwnRepo['exportPart']>>",
+        'export const X = ({ a }: { a: A }) => <p>{a[0].spoilerMemo}</p>',
+      ].join('\n'),
+    },
+    1,
+  ],
+  [
+    'exportPart の呼び出し（許可外の records.tsx）',
+    { 'src/routes/records.tsx': 'own.exportPart(1, { spoiler: true })' },
+    1,
+  ],
+  [
+    'agent 側から scoped を import',
+    { 'src/routes/api-agent.ts': "import { scopedTo } from '../db/scoped'" },
+    1,
+  ],
+  [
+    'admin 側から scoped を import（型だけでも）',
+    { 'src/routes/api-admin.ts': "import type { OwnRepo } from '../db/scoped'" },
+    1,
+  ],
+  [
+    'admin の画面から scoped を import',
+    { 'src/routes/admin/works.tsx': "import { scopedTo } from '../../db/scoped'" },
+    1,
+  ],
+  [
+    'pipeline から scoped を import（副作用 import）',
+    { 'src/pipeline/x.ts': "import '../db/scoped'" },
+    1,
+  ],
+  [
+    'src/admin から scoped を再輸出',
+    { 'src/admin/x.ts': "export { scopedTo } from '../db/scoped'" },
+    1,
+  ],
+  [
+    '許可リストからの再輸出（from なしの export { … }）',
+    { 'src/db/counts.ts': "import { attempt } from './schema'\nexport { attempt as a }" },
+    1,
+  ],
   // 陽性の対照: 許可リストのファイルの import と、型引数の OwnSpoiler（旧 `<OwnSpoiler>` 検査の誤検知）は通る
   [
     '対照: 名前の許可リストの import と型引数',
@@ -187,6 +241,24 @@ const cases = [
     },
     0,
   ],
+  [
+    '対照: メソッド名の import / require、exportPartOf、許可リストの export { … }',
+    {
+      'src/routes/x.ts': [
+        "f.import('a')",
+        "f.require('title')",
+        "obj?.import('a')",
+        'const exportPartOf = 1',
+        'const reimport = (x) => x',
+        'reimport(1)',
+      ].join('\n'),
+      'src/routes/ui.tsx': 'own.exportPart(1, { spoiler: true })',
+      'src/routes/admin/works.tsx': "import { work } from '../../db/schema'",
+      'src/db/counts.ts':
+        "import { attempt } from './schema'\nconst countsFor = 1\nexport { countsFor }",
+    },
+    0,
+  ],
   // 陽性の対照: フレンド系・user の生 SQL、コメント中の SQL は通る
   [
     '対照: friend_request / friendship / block / user / session_token',
@@ -207,7 +279,32 @@ const cases = [
   ],
 ]
 
+// 表が古くなる検査（実ツリーの写しで走らせる）。[名前, files, remove, 期待する exit code]
+const realSpoiler = readFileSync(join(repo, 'src/ui/spoiler.tsx'), 'utf8')
+const tableCases = [
+  ['対照: 実ツリーの写しは通る', {}, [], 0],
+  [
+    '表の名前が定義元に無い（spoilerHeaders を改名）',
+    {
+      'src/ui/spoiler.tsx': realSpoiler.replace(
+        'export const spoilerHeaders =',
+        'export const spoilerHeadersRenamed =',
+      ),
+    },
+    [],
+    1,
+  ],
+  ['表のファイルが無い（gallery.tsx を消す）', {}, ['src/routes/gallery.tsx'], 1],
+]
+
 let failed = 0
+for (const [name, files, remove, want] of tableCases) {
+  const got = run(files, { real: true, remove })
+  if (got !== want) {
+    failed++
+    console.error(`NG ${name}: exit ${got}（期待 ${want}）`)
+  }
+}
 for (const [name, files, want] of cases) {
   const got = run(files)
   if (got !== want) {
@@ -216,4 +313,4 @@ for (const [name, files, want] of cases) {
   }
 }
 if (failed > 0) process.exit(1)
-console.log(`check:scoped negative ok（${cases.length} 件）`)
+console.log(`check:scoped negative ok（${cases.length + tableCases.length} 件）`)
