@@ -494,6 +494,17 @@ nav.bn a.on::before {
 .wrow .btn {
   white-space: nowrap;
 }
+/* 管理画面の 名前 + ボタン(form) の行: 長い名前は折り返し、ボタンは縮めない（.wrow と同じ） */
+.row > span:has(+ form) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.row > form {
+  flex-shrink: 0;
+}
+.row > form .btn {
+  white-space: nowrap;
+}
 .seg {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
