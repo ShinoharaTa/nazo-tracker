@@ -281,7 +281,7 @@ INDEX(user_id, status), INDEX(user_id, finished_on), INDEX(user_id, work_id), **
     | オーナー | `open` / `triaged` / `needs_info` → `rejected` | `triage_note` 必須（見送る理由。依頼者には見えない） |
     | オーナー | `done` / `rejected` 以外 → `needs_info` | `question` 必須（1000 字）。元の状態に関係なく前の `reply` を消す（古い返信が新しい質問の答えに見えないように） |
     | オーナー | `done` / `rejected` 以外 → `done` | — |
-    | オーナー | `processing` → `triaged` | CLI が途中で止まったときの戻し |
+    | オーナー | `processing` → `triaged` | agent（Claude）が途中で止まったときの戻し |
     | agent | `open` / `triaged` → `processing` | — |
     | agent | `processing` → `proposed` / `needs_info` / `triaged` | needs_info は `question` 必須。`note` は `agent_note` に |
     | Worker | `proposed` / `processing` → `done` | 紐付く提案が 1 件以上あり、`pending` が 0 件になった時点（承認・却下の batch の中。agent が proposed にする前に処理し終えたときも） |
@@ -350,7 +350,7 @@ API `GET /api/admin/match?title=&org=&url=`（オーナーのみ。非オーナ�
     "organizations": [{ "id": "01M7…", "name": "CrazyLemon", "score": 1, "reason": "name", "via": "name" }] }
   ```
 
-Claude は完全一致の候補を API `GET /api/admin/match?title=&org=` から受け取り、類似度の候補は CLI（P5）で計算して提案に添える。オーナーは承認画面で「既存に紐付け / 新規作成 / マージ」を選ぶ。
+Claude は完全一致の候補を API `GET /api/admin/match?title=&org=` から受け取り、近い名前の候補はローカル MCP（`mcp/`）の `search_master` で探して提案に添える。オーナーは承認画面で「既存に紐付け / 新規作成 / マージ」を選ぶ。
 
 マージ手順（A → B。`db.batch` の 1 回 = D1 の 1 トランザクション。実装は `src/db/merge.ts`、画面は `/admin/{works,orgs,venues}/:id/merge`）。旧行は削除せず `merged_into_id` を立てる。A・B が存在し未統合で A ≠ B であることを事前に確かめる（違えば 400、A が無ければ 404）。統合できるのは work / organization / venue だけ。**shop と run は統合しない**（`merged_into_id` が無い）。
 

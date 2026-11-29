@@ -66,13 +66,13 @@ flowchart LR
   O[オーナー(スマホ SSH)] -- 承認 UI --> W
   subgraph SRV[このサーバー]
     CC[Claude Code セッション]
-    CLI[nazo-admin CLI]
+    NZ[nazo MCP<br/>ローカル stdio]
     MCP[escape MCP]
-    CC --> CLI
+    CC --> NZ
     CC --> MCP
   end
   O -- 「キュー処理して」 --> CC
-  CLI -- agent トークンで提案を POST --> W
+  NZ -- agent トークンで提案を POST --> W
   MCP -- 公開情報 --> E[escape.id]
   CC -- WebFetch --> S[公式サイト / gamemarket.jp / BOOTH]
   CC -- listRecords --> PDS[(trailcast PDS)]
@@ -223,11 +223,11 @@ flowchart LR
 
 | 案 | 内容 | メリット | デメリット | 実装 | 運用 |
 |---|---|---|---|---|---|
-| E-1 Claude Code セッションで `/process-queue`（推薦） | SSH → `c nazo-tracker` → 「キュー処理して」。CLI でキュー取得、MCP/WebFetch で調査、提案 POST | 今の運用そのまま。MCP・サブスク認証を流用。失敗時に対話で直せる | tmux を開く必要 | 小 | 無 |
+| E-1 Claude Code セッションで `/process-queue`（推薦） | SSH → `c nazo-tracker` → 「キュー処理して」。nazo MCP（ローカル stdio）でキュー取得、escape MCP/WebFetch で調査、提案 POST | 今の運用そのまま。MCP・サブスク認証を流用。失敗時に対話で直せる | tmux を開く必要 | 小 | 無 |
 | E-2 Web の「処理開始」→ systemd timer が旗を見て `claude -p` | tmux 不要 | 実質バッチ。`claude -p` の MCP/権限/ログ/通知の整備。暴走時に止めにくい | 中 | 小〜中 |
-| E-3 Worker にリモート MCP を生やす | ツール型で型安全 | E-1 の CLI と重複。認証実装が増える | 中 | 小 |
+| E-3 Worker にリモート MCP を生やす | ツール型で型安全 | E-1 のローカル MCP と重複。認証実装が増える | 中 | 小 |
 
-**推薦 E-1（+ CLI）。** E-2 は同じ CLI を `claude -p` から呼ぶだけで後付け可。
+**推薦 E-1（+ CLI。CLI は作らず、ローカル MCP `mcp/` にした）。** E-2 は同じ MCP を `claude -p` から使うだけで後付け可。
 
 ### 承認段階（比較）
 
@@ -311,7 +311,7 @@ flowchart LR
 - 画像: R2 バインディング（非公開バケット）。アップロード・配信とも Worker 経由（認可・サイズ・MIME・EXIF 検査）。
 - デプロイ: `wrangler deploy`。ドメイン `nazo.shino3.net`（決定。既存ゾーン shino3.net 前提）。
 - ローカル: `wrangler dev --ip 127.0.0.1`、ローカル D1。確認は curl。
-- CLI `nazo-admin`（リポジトリ内、bun/node）。トークンは `~/.config/nazo-tracker/agent.env`（0600）。
+- agent の API 呼び出しはローカルの stdio MCP サーバー（`mcp/`、リポジトリ内、Node。Claude Code から使う）。トークンは `~/.config/nazo-tracker/agent.env`（0600）をサーバーが読む。
 
 ### 運用コスト
 
@@ -343,7 +343,7 @@ flowchart LR
 | P2 | マスタ CRUD（オーナー）、作品/団体/会場/回の閲覧 UI | P1 |
 | P3 | attempt / session の CRUD（難易度・物量・ジャンル・ネタバレメモ含む）、マイリスト、本人の一覧・統計ページ、作品一覧/ページの匿名人数（オプトアウト）。進行ログの編集は P7、写真は P9、フレンド n 人は P8 | P2 |
 | P4 | リクエスト投稿・一覧、agent トークン、proposal API、承認 UI（差分・部分承認・却下記憶）、自動反映ルール（既定 OFF・7 日間の取り消し）。済み（#5） | P3 |
-| P5 | `nazo-admin` CLI、`/process-queue`、escape MCP 手順、trailcast インポート | P4 |
+| P5 | ローカル MCP（`mcp/`）、`/process-queue`、escape MCP 手順、trailcast インポート | P4 |
 | P6 | Bluesky（AT Proto OAuth）、複数プロバイダ紐付け、復旧コード | P1 |
 | P7 | 出店（market/edition/booth）、gamemarket.jp 取り込み手順、本人向け統計の拡充（得意傾向）・自分のデータのエクスポート | P3 |
 | P8 | フレンド（招待リンク・申請・承認・ブロック）、`asFriendOf` の status 射影、作品ページの「フレンド n 人」 | P3 |
@@ -367,10 +367,10 @@ flowchart LR
 - 復旧: 2 プロバイダ紐付けの推奨 + 復旧コード + オーナーの手動付け替え。
 
 **補完パイプライン**
-- 実行はオーナー指示（E-1: Claude Code セッションで `/process-queue` + `nazo-admin` CLI）。定期バッチにしない。
+- 実行はオーナー指示（E-1: Claude Code セッションで `/process-queue` + ローカル MCP（`mcp/`））。定期バッチにしない。
 - Claude の権限は「提案を書く」まで（W-1: REST API + agent トークン）。自動反映の判定はサーバー側。
 - escape.id 由来の新規 work / run は自動反映、7 日間取り消し可。update / merge / link / インポートは常に pending。
-- 自動反映の既定は OFF（`app_setting('auto_apply')`、P5 の CLI が安定してからオーナーが `/admin/proposals` で ON にする。deploy なしで切り替えられる）。
+- 自動反映の既定は OFF（`app_setting('auto_apply')`、P5 のローカル MCP が安定してからオーナーが `/admin/proposals` で ON にする。deploy なしで切り替えられる）。
 - 自動反映で kind / is_permanent の確信度が低い（< 0.9）新規作品は、kind 未設定・常設なしで作品と回を反映し、kind と is_permanent だけ別の承認待ち（follow-up の update 提案）にする。
 - 新しい団体・会場・販売先を含む提案は自動反映しない（表記ゆれを人が見る）。
 - 取り消しは物理削除。あとから記録・別名などが付いていたら FK で失敗させて取り消し不可（作品の統合で直す）。記録の有無は読まない。

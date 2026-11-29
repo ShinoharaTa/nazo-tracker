@@ -1,5 +1,5 @@
 // 名寄せ候補の取得（docs/data-model.md §5）。マスタだけを読む。
-// Workers では完全一致（escape_id_url / 同団体の題名 / 題名 / 団体名）まで。類似度（Dice）は CLI（P5）が計算する。
+// Workers では完全一致（escape_id_url / 同団体の題名 / 題名 / 団体名）まで。近い名前はローカル MCP（mcp/ の search_master）が探す。
 // 記録系テーブル（scripts/check-scoped.mjs の禁止語）はここから import しない。
 
 import { and, eq, inArray, isNull, or, type SQL } from 'drizzle-orm'
