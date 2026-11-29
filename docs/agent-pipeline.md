@@ -151,12 +151,19 @@ fingerprint = sha256(kind, target_table, target_id or title_norm, 正規化し�
 - 監査: agent による全書き込みは `change_log.actor = token:<id>`。
 - CLI は `127.0.0.1` に何も listen しない。HTTPS で `nazo.shino3.net` へ。
 
-## 6. trailcast インポート（オーナー専用リクエスト `import_trailcast`）
+## 6. trailcast → 作品マスタの取り込み（`/import-trailcast`）
 
-1. オーナーが DID と thread rkey を渡す。
-2. Claude が `listRecords(collection=net.shino3.trailcast.post)` を全件取り、`thread` が一致する post を抽出。
-3. 各 post → `proposal(kind=create_attempt_import, target user = オーナー)`。フィールド: work 候補（タグ・本文から）、status、finished_on、memo、source_ref=at-uri。
-4. 承認 UI で一括表示（work 候補を選ぶ/新規作成）。承認で attempt（+session 1 件）作成。
-5. `UNIQUE(user_id, source_ref)` で再実行は冪等。
+trailcast の記録は自分の記録（attempt）としては取り込まず、**作品マスタ（作品・団体）の種** として使う。`create_attempt_import` は使わない（API は 400 `kind_not_supported` のまま）。リクエスト `import_trailcast` も使わず、提案は `request_id` なしで出す。
 
-他ユーザーの trailcast インポートは v1 では対象外（必要なら本人が UI から DID を入れる形で後付け）。
+手順の本体は skill [`.claude/skills/import-trailcast/SKILL.md`](../.claude/skills/import-trailcast/SKILL.md)（`disable-model-invocation: true`。オーナーが `/import-trailcast <orgs|works> <PDS の URL> <DID> <thread の rkey> [件数]` と打ったときだけ動く）。API は nazo MCP（`mcp/README.md`、§5）経由で呼ぶ。要約:
+
+1. **取得**: 同梱の `fetch.mjs`（Node 24、依存なし）が PDS の `com.atproto.repo.listRecords`（認証不要・公開）で thread と post を全頁取り、`rkey / 題名行 / 種類ラベル / 団体ラベル` だけの TSV を `~/.local/share/nazo-tracker/import/` に書く。感想（本文の 2 行目以降）・成否・参加日・画像は出力にも標準出力にも出さず、Claude の文脈に載せない。
+2. **第 1 段（`orgs`）: 団体**。ラベルを `search_master` で名寄せし、既存ならその id を使う。無ければ escape MCP `search_events`（`escape_mcp`、0.95。団体ページを `escape_id_url` に）→ 公式サイト（`webfetch`、0.7）→ ラベルのまま（`pds`、0.6）の順で表記を確かめ、`create_proposal(create, organization)`。店舗名のラベルは団体にしない。→ **オーナーが承認するまで止まる。**
+3. **第 2 段（`works`）: 作品**。このトークンの pending に団体の提案が 0 件なのを確かめてから進む。作品ごとに `match` → 既存なら飛ばす。`add_source(method=pds)`（post の getRecord の URL、excerpt は題名行だけ）→ `create_proposal(create, work)` に `work.title`（0.7）・`work.kind`（種類ラベルを hall / room / stroll / takeaway / cafe / box に対応、0.8）・`work.primary_organization_id`（第 1 段でできた団体の id）だけを入れる。作品の束に `@organization` で新しい団体を入れない（Worker は同名の団体を弾かないので、承認のたびに同名の団体が増える）。
+4. 作品名が不確かなもの・同一作品か分からないものは提案せず、オーナーへの質問として要約に並べる。団体が分からず題名が確かなものは団体なしで提案し、要約に「団体未設定」と出す。
+5. 1 回に出す提案は 30 件まで。`duplicate_pending` / `suppressed` は飛ばして数える。進み具合は `~/.local/share/nazo-tracker/import/` の記録ファイルに残し、再実行は続きから（出典を二重に作らない）。
+6. 最後に要約（提案数 / 既存で飛ばした数 / 質問 / 別名候補 / 団体未設定 / `/admin/proposals` の URL）。
+
+持ち込まないもの: 参加日（`first_released_on` に入れない）、成否、感想、画像、店舗名。回（run）・会場・記録（attempt）は作らない（公演期間は trailcast から分からない。要る回は後で `/process-queue` 経由。自分の記録は承認後に UI から付ける）。`pds` 出典の提案は自動反映の条件（全 source が `escape_mcp`）に当たらず、MCP は `hold: true` を送るので、いずれにしても pending で入る。
+
+他ユーザーの trailcast は対象外。
