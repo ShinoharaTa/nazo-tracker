@@ -40,7 +40,8 @@ export const formatPlayers = (min: number | null, max: number | null): string | 
   return null
 }
 
-const formatYen = (n: number): string => `¥${String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`
+export const formatYen = (n: number): string =>
+  `¥${String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`
 
 // today は todayJst()（YYYY-MM-DD）
 export const runStatus = (

@@ -143,6 +143,10 @@ escape.id は謎解きの「枠（チケット）」を売る場で、作品の�
   - market: `name` 必須 100 字（`name_norm` が既存と同じなら「同じ名前のマーケットがあります（既存の名前）。年や回は開催回に入れてください。」）、`site_url` は http(s)
   - market_edition: `label`（画面の項目名は「開催回の名前」）必須 60 字で同じマーケット内で重複不可（trim 後の完全一致。DB の UNIQUE は無い）、`start_on` / `end_on` は日付で start <= end、`venue_id` は未統合の会場、`escape_id_url` は run と同じ escape.id イベント URL の形に正規化して全開催回で重複不可、`source_url` は http(s)、`external_key` は `[a-z0-9_-]` 40 字で同じマーケット内で重複不可。`market_id` は URL から取りフォームでは受け取らない。検証の後に入った escape_id_url / external_key の重複（書き込みの UNIQUE 違反）も同じエラー文で 400
   - market と market_edition は削除しない（`market_visit` が参照する。run と同じ扱い）。統合も無い
+- ブース・頒布物のオーナー入力（ブース一覧は開催回の編集ページ `/admin/editions/:id`。`/admin/editions/:id/booths/new`・`/admin/booths/:id`・`/admin/booths/:id/items`・`/admin/booth-items/:id/delete`・`/admin/booths/:id/delete`、検証は `validateBooth` / `validateBoothItem`、書き込みは change_log に create / update / delete）:
+  - booth: `name_as_listed`（画面の項目名は「出展者名」）必須 200 字、`organization_id` は未統合の団体か空、`booth_no`（ブース番号）・`days`（出展日。「土」「両日」などの自由記述）は 40 字、`detail_url`（詳細ページの URL）は http(s) で、同じ開催回の中で重複不可（別の開催回なら可、空は何件でも可）。`market_edition_id` は URL から取りフォームでは受け取らない。検証の後に入った detail_url の重複（書き込みの UNIQUE 違反）も同じエラー文で 400
+  - booth_item: `title_as_listed`（頒布物の名前）必須 200 字、`work_id` は未統合の作品か空、`price_yen` は 0〜1,000,000 の整数か空。追加と削除だけ（編集は無い）
+  - ブースの削除は確認ページ（`GET /admin/booths/:id/delete`、「確認しました」のチェック）から。頒布物ごと 1 batch で物理削除し、頒布物ごととブースに change_log の `delete`（ユーザーの行からは参照されないので消せる）
 
 ## 3. ユーザー領域（本人。フレンドには status 射影のみ）
 

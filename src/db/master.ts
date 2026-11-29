@@ -915,6 +915,110 @@ export const editionExternalKeyTaken = async (
     )
     .get())
 
+// ---- 出店（booth / booth_item）。統合は無い。ブースは物理削除できる（頒布物ごと）
+
+export type BoothRow = typeof booth.$inferSelect
+export type BoothItemRow = typeof boothItem.$inferSelect
+
+export type AdminBoothItem = {
+  id: string
+  boothNo: string | null
+  nameAsListed: string
+  days: string | null
+}
+
+// 開催回の編集ページのブース一覧。booth_no の昇順、同じなら name_as_listed の昇順
+export const editionBooths = (db: Db, editionId: string): Promise<AdminBoothItem[]> =>
+  db
+    .select({
+      id: booth.id,
+      boothNo: booth.boothNo,
+      nameAsListed: booth.nameAsListed,
+      days: booth.days,
+    })
+    .from(booth)
+    .where(eq(booth.marketEditionId, editionId))
+    .orderBy(asc(booth.boothNo), asc(booth.nameAsListed), asc(booth.id))
+
+// 開催回の id・名前と親マーケットの名前（ブースの画面の見出し用）
+export const getEditionRef = (db: Db, id: string) =>
+  db
+    .select({ id: marketEdition.id, label: marketEdition.label, marketName: market.name })
+    .from(marketEdition)
+    .innerJoin(market, eq(market.id, marketEdition.marketId))
+    .where(eq(marketEdition.id, id))
+    .get()
+
+export type AdminBoothItemRow = BoothItemRow & { workTitle: string | null }
+
+// ブースの編集画面用。行全体・開催回と親マーケットの名前・頒布物（追加順、作品の題名付き）
+export const getAdminBooth = async (db: Db, id: string) => {
+  const r = await db
+    .select({ row: booth, editionLabel: marketEdition.label, marketName: market.name })
+    .from(booth)
+    .innerJoin(marketEdition, eq(marketEdition.id, booth.marketEditionId))
+    .innerJoin(market, eq(market.id, marketEdition.marketId))
+    .where(eq(booth.id, id))
+    .get()
+  if (!r) return null
+  const items: AdminBoothItemRow[] = await db
+    .select({
+      id: boothItem.id,
+      boothId: boothItem.boothId,
+      workId: boothItem.workId,
+      titleAsListed: boothItem.titleAsListed,
+      priceYen: boothItem.priceYen,
+      workTitle: work.title,
+    })
+    .from(boothItem)
+    .leftJoin(work, eq(work.id, boothItem.workId))
+    .where(eq(boothItem.boothId, id))
+    .orderBy(boothItem.id)
+  return {
+    row: r.row,
+    edition: { id: r.row.marketEditionId, label: r.editionLabel, marketName: r.marketName },
+    items,
+  }
+}
+
+export const getBoothItemRow = (db: Db, id: string) =>
+  db.select().from(boothItem).where(eq(boothItem.id, id)).get()
+
+// 同じ開催回に detail_url が同じブース（exceptId 以外）があるか
+export const boothDetailUrlTaken = async (
+  db: Db,
+  editionId: string,
+  url: string,
+  exceptId?: string,
+): Promise<boolean> =>
+  !!(await db
+    .select({ id: booth.id })
+    .from(booth)
+    .where(
+      and(
+        eq(booth.marketEditionId, editionId),
+        eq(booth.detailUrl, url),
+        exceptId ? ne(booth.id, exceptId) : undefined,
+      ),
+    )
+    .get())
+
+// 選択肢用。未統合の作品を title_norm 順に（団体名付き）
+export const workOptions = (db: Db) =>
+  db
+    .select({ id: work.id, title: work.title, orgName: organization.name })
+    .from(work)
+    .leftJoin(organization, eq(organization.id, work.primaryOrganizationId))
+    .where(isNull(work.mergedIntoId))
+    .orderBy(work.titleNorm, work.id)
+
+export const isLiveWork = async (db: Db, id: string): Promise<boolean> =>
+  !!(await db
+    .select({ id: work.id })
+    .from(work)
+    .where(and(eq(work.id, id), isNull(work.mergedIntoId)))
+    .get())
+
 // ---------------------------------------------------------------------------
 // 統合（/admin/*/:id/merge）の確認画面と事前検査。マスタ表の件数だけ（記録・マイリストは数えない）
 // ---------------------------------------------------------------------------
