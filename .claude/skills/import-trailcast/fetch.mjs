@@ -7,7 +7,7 @@
 // 使い方: node fetch.mjs <PDS の URL> <DID> <thread の rkey> <出力先 .tsv> [--kind-field=種類] [--org-field=団体・場所]
 //   --kind-field / --org-field はスレッドの記録項目（thread.fields）の名前。既定は「種類」「団体・場所」。
 
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -26,16 +26,21 @@ export const rkeyOf = (uri) => {
   return m ? m[1] : ''
 }
 
-// TSV の 1 セル。タブ・改行（CR / LF / Unicode の行区切り）は空白 1 つにし、前後の空白を落とす
+// 行の区切り: CRLF / LF / VT / FF / CR / NEL / 行区切り（Zl）/ 段落区切り（Zp）
+const LINE_BREAK = /\r\n|[\n\v\f\r\x85\p{Zl}\p{Zp}]/u
+
+// TSV の 1 セル。タブと行の区切りは空白 1 つにし、ほかの制御文字は落とし、前後の空白を落とす
 export const cell = (v) =>
   String(v ?? '')
-    .replace(/[\t\r\n\u2028\u2029]+/g, ' ')
+    .replace(/[\t\n\v\f\r\x85\p{Zl}\p{Zp}]+/gu, ' ')
+    .replace(/\p{Cc}/gu, '')
     .trim()
 
 // 本文の最初の空でない行（題名行）。2 行目以降（感想）は読まない
 export const titleLine = (text) => {
-  for (const line of String(text ?? '').split(/\r\n|\r|\n|\u2028|\u2029/)) {
-    if (line.trim()) return cell(line)
+  for (const line of String(text ?? '').split(LINE_BREAK)) {
+    const c = cell(line)
+    if (c) return c
   }
   return ''
 }
@@ -66,7 +71,7 @@ export const selectLabels = (post, def) => {
     const tags = new Set((post?.tags ?? []).map(tagKey))
     labels = options.filter((o) => tags.has(tagKey(o.label))).map((o) => o.label)
   }
-  return cell(labels.join(' / '))
+  return labels.map(cell).filter(Boolean).join(' / ')
 }
 
 // レコード（listRecords の {uri, value}）→ TSV の行。threadUri に属する post だけを rkey 順に。
@@ -114,11 +119,18 @@ export const listRecordsUrl = (pds, did, collection, cursor) => {
 const pageFetcher = (pds, did, collection) => async (cursor) => {
   const res = await fetch(listRecordsUrl(pds, did, collection, cursor), {
     headers: { accept: 'application/json' },
+    // リダイレクトには従わない（転送先の中身を読まない）
+    redirect: 'error',
     signal: AbortSignal.timeout(TIMEOUT_MS),
   })
-  // 本文は出さない（エラー本文にレコードが含まれることはないが、念のため状態だけ）
+  // 本文は出さない（状態だけ）
   if (!res.ok) throw new Error(`listRecords(${collection}) が HTTP ${res.status}`)
-  return res.json()
+  try {
+    return await res.json()
+  } catch {
+    // 解析エラーの文言には本文の一部が入りうるので、固定の文言にする
+    throw new Error(`listRecords(${collection}) の応答が JSON として読めません`)
+  }
 }
 
 const usage =
@@ -147,11 +159,12 @@ export const parseArgs = (argv) => {
   }
   if (!/^did:[a-z]+:[A-Za-z0-9._:%-]+$/.test(did)) throw new Error('DID の形ではありません')
   if (!/^[A-Za-z0-9._~:-]{1,512}$/.test(rkey)) throw new Error('rkey の形ではありません')
+  if (!/\.tsv$/.test(out)) throw new Error('出力先は .tsv で終わるパスにしてください')
   return { pds: u.origin, did, rkey, out: resolve(out), ...opts }
 }
 
-const main = async () => {
-  const a = parseArgs(process.argv.slice(2))
+export const main = async (argv) => {
+  const a = parseArgs(argv)
   const threadUri = `at://${a.did}/${THREAD_COLLECTION}/${a.rkey}`
   const threads = await listAll(pageFetcher(a.pds, a.did, THREAD_COLLECTION))
   const thread = threads.find((r) => r?.uri === threadUri)?.value
@@ -159,8 +172,16 @@ const main = async () => {
   const posts = await listAll(pageFetcher(a.pds, a.did, POST_COLLECTION))
   const opts = { kindField: a.kindField, orgField: a.orgField }
   const rows = rowsFromRecords(threadUri, thread, posts, opts)
-  mkdirSync(dirname(a.out), { recursive: true, mode: 0o700 })
+  const dir = dirname(a.out)
+  // このとき作ったディレクトリだけ 0700 に直す（umask で緩くなるため）。
+  // 既にあるディレクトリ（/tmp など共有の場所もありうる）の mode は変えない。skill 側で chmod 700 する
+  const created = mkdirSync(dir, { recursive: true, mode: 0o700 })
+  if (created) {
+    for (let d = dir; d.length >= created.length; d = dirname(d)) chmodSync(d, 0o700)
+  }
   writeFileSync(a.out, toTsv(rows), { mode: 0o600 })
+  // 既にあったファイルには mode が効かないので、書いたあとに直す
+  chmodSync(a.out, 0o600)
   const missing = (name, label) =>
     findField(thread, label) ? '' : `（項目「${label}」が無い: ${name}は空）`
   console.log(
@@ -175,7 +196,7 @@ const main = async () => {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().catch((e) => {
+  main(process.argv.slice(2)).catch((e) => {
     console.error(e instanceof Error ? e.message : String(e))
     process.exit(1)
   })

@@ -1,7 +1,13 @@
 // fetch.mjs の純関数の検査（node --test）。レコードはすべて架空の合成データ
 
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import {
   cell,
   HEADER,
@@ -128,9 +134,18 @@ test('題名行は最初の空でない行。タブ・改行は空白 1 つに�
   assert.equal(titleLine('\n\n  架空\tの\t\t題名  \n感想'), '架空 の 題名')
   assert.equal(titleLine('題名A\r\n感想'), '題名A')
   assert.equal(titleLine('題名B\r感想'), '題名B')
-  assert.equal(titleLine('題名C\u2028感想'), '題名C')
+  for (const code of [0x0b, 0x0c, 0x85, 0x2028, 0x2029]) {
+    const br = String.fromCharCode(code)
+    assert.equal(titleLine(`題名C${br}感想`), '題名C', `U+${code.toString(16)}`)
+    assert.equal(cell(`題名${br}D`), '題名 D', `U+${code.toString(16)}`)
+  }
   assert.equal(titleLine(undefined), '')
   assert.equal(cell('団体\tの\r\n名前'), '団体 の 名前')
+  // ほかの制御文字は落とす（NUL / ESC / DEL）
+  const ctl = [0x00, 0x1b, 0x7f].map((c) => String.fromCharCode(c)).join('')
+  assert.equal(cell(`架${ctl}空`), '架空')
+  // 制御文字だけの行は空として次の行を見る
+  assert.equal(titleLine(`${ctl}\n題名E`), '題名E')
 
   const rows = rowsFromRecords(THREAD_URI, thread, [
     post('3cccc', { text: '架空\tタブ入り\n感想' }),
@@ -241,4 +256,105 @@ test('parseArgs は 4 つの引数と https を求める', () => {
     () => parseArgs(['https://pds.example.test', DID, '3t', '/tmp/x.tsv', '--x=1']),
     /不明/,
   )
+  assert.throws(() => parseArgs(['https://pds.example.test', DID, '3t', '/tmp/x.txt']), /\.tsv/)
+  assert.throws(() => parseArgs(['https://pds.example.test', DID, '3t', '/tmp/x']), /\.tsv/)
+})
+
+// ---- main（子プロセスで fetch.mjs を動かし、127.0.0.1 の偽 PDS から取る）
+
+const SCRIPT = fileURLToPath(new URL('./fetch.mjs', import.meta.url))
+
+// 偽 PDS。thread は 1 頁、post は cursor で 2 頁に分ける。mode で壊れた応答も返す
+const startPds = async (mode = 'ok') => {
+  const server = createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1')
+    // 転送先は正しい応答を返す（従ってしまえば成功するので、従わないことを確かめられる）
+    if (mode === 'redirect' && !u.searchParams.has('moved')) {
+      res.writeHead(302, { location: `${u.pathname}${u.search}&moved=1` }).end()
+      return
+    }
+    if (mode === 'broken') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(`{"text":"${SECRET_MEMO}"`)
+      return
+    }
+    const collection = u.searchParams.get('collection')
+    let body
+    if (collection === 'net.shino3.trailcast.thread') {
+      body = { records: [{ uri: THREAD_URI, cid: 'bafyfake', value: thread }] }
+    } else if (u.searchParams.get('cursor') === 'p2') {
+      body = { records: posts.slice(1) }
+    } else {
+      body = { records: posts.slice(0, 1), cursor: 'p2' }
+    }
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body))
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  return { server, url: `http://127.0.0.1:${server.address().port}` }
+}
+
+const run = (args) =>
+  new Promise((done) => {
+    execFile(process.execPath, [SCRIPT, ...args], (error, stdout, stderr) =>
+      done({ code: error ? error.code : 0, stdout, stderr }),
+    )
+  })
+
+const SECRETS = [SECRET_MEMO, '大満足', '成功', '失敗', '2031', '06:07', 'bafy', 'photo', '35.1']
+
+test('main: 偽 PDS から頁送りで全件を取り、件数だけを出し、0600 で書く', async (t) => {
+  const { server, url } = await startPds()
+  const tmp = mkdtempSync(join(tmpdir(), 'tc-fetch-'))
+  t.after(() => {
+    server.close()
+    rmSync(tmp, { recursive: true, force: true })
+  })
+  const out = join(tmp, 'sub', 'dir', 'works.tsv')
+  const r = await run([url, DID, '3threadaaaa', out])
+  assert.equal(r.code, 0, r.stderr)
+  const tsv = readFileSync(out, 'utf8')
+  assert.deepEqual(tsv.trimEnd().split('\n'), [
+    'rkey\ttitle\tkind_label\torg_label',
+    '3aaaa\t架空のルームY\tルーム型\t架空団体B',
+    '3bbbb\t架空の公演X\tホール型\t架空団体A',
+  ])
+  assert.match(r.stdout, /行数: 2/)
+  for (const s of SECRETS) {
+    for (const [name, text] of [
+      ['stdout', r.stdout],
+      ['stderr', r.stderr],
+      ['file', tsv],
+    ]) {
+      assert.ok(!text.includes(s), `${name} に「${s}」が含まれる`)
+    }
+  }
+  // 題名も標準出力には出さない
+  assert.ok(!r.stdout.includes('架空の'))
+  assert.equal(statSync(out).mode & 0o777, 0o600)
+  assert.equal(statSync(join(tmp, 'sub', 'dir')).mode & 0o777, 0o700)
+  assert.equal(statSync(join(tmp, 'sub')).mode & 0o777, 0o700)
+
+  // 既にある緩いファイルも 0600 に直す
+  chmodSync(out, 0o644)
+  const again = await run([url, DID, '3threadaaaa', out])
+  assert.equal(again.code, 0, again.stderr)
+  assert.equal(statSync(out).mode & 0o777, 0o600)
+})
+
+test('main: 失敗しても本文を出さない（thread なし / リダイレクト / 壊れた JSON）', async (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), 'tc-fetch-'))
+  t.after(() => rmSync(tmp, { recursive: true, force: true }))
+  const out = join(tmp, 'works.tsv')
+  for (const [mode, rkey, expected] of [
+    ['ok', 'nothread', /thread が見つかりません/],
+    ['redirect', '3threadaaaa', /fetch failed|redirect/i],
+    ['broken', '3threadaaaa', /JSON として読めません/],
+  ]) {
+    const { server, url } = await startPds(mode)
+    const r = await run([url, DID, rkey, out])
+    server.close()
+    assert.equal(r.code, 1, mode)
+    assert.match(r.stderr, expected, mode)
+    for (const s of SECRETS) assert.ok(!`${r.stdout}${r.stderr}`.includes(s), `${mode}: ${s}`)
+    assert.ok(!existsSync(out), mode)
+  }
 })
