@@ -359,10 +359,10 @@ describe('作品ページの「頒布・販売」', () => {
     expect(order).toEqual([...order].sort((a, b) => a - b))
   })
 
-  it('表記: 頒布物は「マーケット名 開催回の名前 · 番号」（番号なしは区切りごと出さない）、販売の回は RunPlace · 期間', async () => {
+  it('表記: 頒布物は「マーケット名 開催回の名前 · 番号 · 出展者名」（番号なしは番号と区切りを出さない）、販売の回は RunPlace · 期間', async () => {
     const sect = section(await html(`/works/${ids.work}`), '頒布・販売') ?? ''
-    expect(sect).toContain('ゲームマーケット 2025秋</a> · C-03</li>')
-    expect(sect).toContain('ナゾトキマーケット 日付なし回</a></li>')
+    expect(sect).toContain('ゲームマーケット 2025秋</a> · C-03 · 出店する団体（秋）</li>')
+    expect(sect).toContain('ナゾトキマーケット 日付なし回</a> · 日付なしの出店</li>')
     expect(sect).toContain('<span>変なURLの店</span> · 2024-12-01〜2025-01-31')
     expect(sect).toContain('オンライン通販</a> · 2026-06-01〜')
     expect(sect).not.toContain('ftp://')
@@ -396,7 +396,7 @@ describe('作品ページの「頒布・販売」', () => {
     const res = await post(`/admin/works/${a}/merge`, owner.cookie, { into: b, confirm: 'yes' })
     expect(res.status).toBe(302)
     expect(section(await html(`/works/${b}`), '頒布・販売')).toContain(
-      `ゲームマーケット 2025秋</a> · W-01`,
+      `ゲームマーケット 2025秋</a> · W-01 · 作品統合のブース</li>`,
     )
   })
 

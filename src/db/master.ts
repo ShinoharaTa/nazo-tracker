@@ -1220,6 +1220,7 @@ export type WorkChannel =
       endOn: string | null
       edition: EditionRef
       boothNo: string | null
+      boothName: string
     }
 
 // 作品の販路（data-model.md の v_work_channels。D1 ビューにはせずクエリ関数にした）。
@@ -1240,6 +1241,7 @@ export const workChannels = async (
       editionLabel: marketEdition.label,
       marketName: market.name,
       boothNo: booth.boothNo,
+      boothName: booth.nameAsListed,
     })
     .from(boothItem)
     .innerJoin(booth, eq(booth.id, boothItem.boothId))
@@ -1257,6 +1259,7 @@ export const workChannels = async (
         endOn: i.endOn,
         edition: { id: i.editionId, label: i.editionLabel, marketName: i.marketName },
         boothNo: i.boothNo,
+        boothName: i.boothName,
       }),
     ),
   ]

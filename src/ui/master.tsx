@@ -579,7 +579,7 @@ const EditionLink = ({ e }: { e: EditionRef }) => <a href={`/markets/${e.id}`}>{
 const editionPeriod = (e: { startOn: string | null; endOn: string | null }) =>
   formatPeriod({ ...e, isPermanent: 0 })
 
-// 作品ページの「頒布・販売」。販売の回（場所は RunPlace・期間）と頒布物（開催回・番号）を 1 つの一覧に。
+// 作品ページの「頒布・販売」。販売の回（場所は RunPlace・期間）と頒布物（開催回・番号・出展者名）を 1 つの一覧に。
 // 頒布物が無ければ workChannels が空を返すので節を出さない
 const WorkChannelsSection = ({ channels }: { channels: readonly WorkChannel[] }) =>
   channels.length ? (
@@ -595,7 +595,7 @@ const WorkChannelsSection = ({ channels }: { channels: readonly WorkChannel[] })
           ) : (
             <li>
               <EditionLink e={ch.edition} />
-              {ch.boothNo ? ` · ${ch.boothNo}` : null}
+              {` · ${[ch.boothNo, ch.boothName].filter(Boolean).join(' · ')}`}
             </li>
           ),
         )}
