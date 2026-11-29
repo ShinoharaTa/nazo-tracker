@@ -4,6 +4,7 @@
 import type { Child } from 'hono/jsx'
 import type { GenreRow, RunRow, WorkDetailData, WorkListItem } from '../db/master'
 import {
+  type FriendPlayed,
   type OwnAttempt,
   type OwnAttemptRow,
   type OwnSession,
@@ -39,7 +40,7 @@ import {
   type WorkKind,
   workKindLabels,
 } from './labels'
-import { formatPeriod, WorkTicket } from './master'
+import { formatPeriod, WorkFriends, WorkTicket } from './master'
 import { RequestNewWorkLink } from './requests'
 
 export type RecordsTab = 'all' | 'pending' | 'wish'
@@ -487,6 +488,8 @@ export const StatusForm = ({
 export const RecordDetail = ({
   a,
   genres,
+  friends,
+  played,
   created,
   saved,
   statusValues,
@@ -494,6 +497,9 @@ export const RecordDetail = ({
 }: {
   a: OwnAttempt
   genres: GenreRow[]
+  // その作品をプレイ済みのフレンド（人数の 1 行だけ出し、作品ページへリンクする）と、作品の匿名人数（プレイ済み）
+  friends: FriendPlayed[]
+  played: number
   created?: boolean
   saved?: boolean
   statusValues: Form
@@ -636,7 +642,16 @@ export const RecordDetail = ({
         </div>
         <p class="note">写真の追加は準備中です。</p>
       </div>
-      {/* TODO(P8): フレンド n 人 */}
+      {friends.length ? (
+        <div class="sect">
+          <WorkFriends
+            friends={friends}
+            played={played}
+            kind={a.work.kind}
+            href={`/works/${a.workId}`}
+          />
+        </div>
+      ) : null}
       <div class="sect">
         <SpoilerCard
           src={`/records/${a.id}/spoiler`}

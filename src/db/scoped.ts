@@ -302,10 +302,15 @@ export type FriendRepo = {
   listAttempts(opts: { page: number }): Promise<{ items: FriendAttemptStatus[]; hasNext: boolean }>
 }
 
+// 作品ページの「うちフレンド n 人」の 1 人。同じ人の記録が複数あれば cleared が 1 つでもあれば cleared
+export type FriendPlayed = { userId: string; displayName: string; result: 'cleared' | 'failed' }
+
 export type Scoped = {
   readonly viewerId: string
   own(): OwnRepo
   asFriendOf(targetUserId: string): Promise<FriendRepo | null>
+  // その作品に cleared / failed の記録があるフレンド。表示名の昇順（人数は配列の長さ）
+  friendsPlayed(workId: string): Promise<FriendPlayed[]>
 }
 
 const v = vAttemptEnriched
@@ -1041,5 +1046,44 @@ export const scopedTo = (db: Db, viewerId: string): Scoped => ({
     ])
     if (friend.length === 0 || blocked.length > 0 || target.length === 0) return null
     return friendRepo(db, viewerId, targetUserId, target[0].displayName)
+  },
+
+  // friendship を viewer 起点で JOIN する 1 クエリ。条件は listAttempts と同じ（双方向の block・退会・共有範囲）。
+  // exclude_from_counts は見ない（匿名人数のオプトアウトで、フレンドには見えている。docs/design.md §6.5）
+  async friendsPlayed(workId: string) {
+    const rows = await db
+      .select({
+        userId: user.id,
+        displayName: user.displayName,
+        cleared: sql<number>`MAX(${fv.status} = 'cleared')`,
+      })
+      .from(fv)
+      .innerJoin(
+        friendship,
+        and(
+          eq(friendship.userLo, sql`MIN(${viewerId}, ${fv.userId})`),
+          eq(friendship.userHi, sql`MAX(${viewerId}, ${fv.userId})`),
+        ),
+      )
+      .innerJoin(user, eq(user.id, fv.userId))
+      .where(
+        and(
+          eq(fv.workId, workId),
+          inArray(fv.status, ['cleared', 'failed']),
+          isNull(user.deletedAt),
+          sql`NOT EXISTS (SELECT 1 FROM ${block}
+            WHERE (${block.userId} = ${viewerId} AND ${block.blockedUserId} = ${fv.userId})
+               OR (${block.userId} = ${fv.userId} AND ${block.blockedUserId} = ${viewerId}))`,
+          ne(user.defaultShareLevel, 'none'),
+          sql`COALESCE(${fv.shareOverride}, '') <> 'hidden'`,
+        ),
+      )
+      .groupBy(user.id)
+      .orderBy(asc(user.displayName), asc(user.id))
+    return rows.map((r) => ({
+      userId: r.userId,
+      displayName: r.displayName,
+      result: r.cleared ? ('cleared' as const) : ('failed' as const),
+    }))
   },
 })

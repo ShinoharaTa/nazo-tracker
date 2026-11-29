@@ -265,17 +265,21 @@ ui.get('/works/:id', async (c) => {
   if ('redirect' in r) return c.redirect(`/works/${encodeURIComponent(r.redirect)}`, 302)
   const owner = isOwner(c)
   const user = c.get('user')
-  const repo = user ? scopedTo(db, user.id).own() : null
-  const [mine, countMap, channels] = await Promise.all([
+  const scoped = user ? scopedTo(db, user.id) : null
+  const repo = scoped ? scoped.own() : null
+  // 互いに依存しない読み出しはまとめて投げる。
+  // 「うちフレンド n 人」は未ログインでは引かない（応答は今までと同じで共有キャッシュに載る）
+  const [mine, friends, countsMap, channels] = await Promise.all([
     repo
       ? Promise.all([repo.isWished(r.found.id), repo.attemptsOfWork(r.found.id)]).then(
           ([wished, attempts]) => ({ wished, attempts }),
         )
       : null,
+    scoped ? scoped.friendsPlayed(r.found.id) : null,
     countsFor(db, [r.found.id]),
     workChannels(db, r.found.id, r.found.runs),
   ])
-  const counts = countMap.get(r.found.id) ?? { played: 0, wish: 0 }
+  const counts = countsMap.get(r.found.id) ?? { played: 0, wish: 0 }
   // ログイン中は本人の記録を含むので共有キャッシュに載せない
   if (user) c.header('Cache-Control', 'private, no-store')
   return c.html(
@@ -289,6 +293,7 @@ ui.get('/works/:id', async (c) => {
           today={todayJst()}
           mine={mine}
           counts={counts}
+          friends={friends}
           channels={channels}
           editHref={owner ? `/admin/works/${r.found.id}` : undefined}
           runEditHref={owner ? (runId) => `/admin/runs/${runId}` : undefined}
