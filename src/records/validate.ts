@@ -169,3 +169,24 @@ export const parseSession = (f: Form) => {
     outcome,
   })
 }
+
+export const marketVisitFields = ['visited_on', 'memo'] as const
+
+// 来場日の下限
+const VISIT_MIN_DATE = '2000-01-01'
+
+// 出店イベントの来場（POST /markets/:editionId/visits）。visited_on は必須で、VISIT_MIN_DATE 以降・today 以前。
+// 開催回の期間とは照らし合わせない
+export const parseMarketVisit = (f: Form, { today }: { today: string }) => {
+  const errors: string[] = []
+  // 下限は YYYY-MM-DD の形なら実在の検査より先に見る（date() は 0001〜0099 年を実在しない日として弾くので、それに頼らない）
+  const tooOld = /^\d{4}-\d{2}-\d{2}$/.test(f.visited_on) && f.visited_on < VISIT_MIN_DATE
+  const visitedOn = tooOld ? null : field(errors, '来場日', f.visited_on, date(), true)
+  if (tooOld) errors.push(`来場日は ${VISIT_MIN_DATE} 以降にしてください。`)
+  if (visitedOn && visitedOn > today) errors.push('来場日に未来の日付は使えません。')
+  const memo = field(errors, 'メモ', f.memo, str(500, { multiline: true }))
+  return done<{ visitedOn: string; memo: string | null }>(errors, {
+    visitedOn: visitedOn ?? '',
+    memo,
+  })
+}

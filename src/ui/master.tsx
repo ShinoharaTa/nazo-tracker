@@ -1,18 +1,26 @@
-// マスタ（作品・団体・会場）の閲覧画面。データは src/db/master.ts から受け取る。
+// マスタ（作品・団体・会場・出店）の閲覧画面。データは src/db/master.ts から受け取る。
 // 外部リンクの href には DB の値を出す。http(s) で始まらない値はリンクにしない（Ext）。
 
 import type { Child } from 'hono/jsx'
 import type { WorkCounts } from '../db/counts'
 import type {
+  EditionDetailData,
+  EditionRef,
+  MarketListGroup,
+  OrgBooth,
   OrgDetailData,
+  RoomVenue,
   RunRow,
   VenueDetailData,
+  WorkChannel,
   WorkDetailData,
   WorkListItem,
 } from '../db/master'
-import type { FriendPlayed } from '../db/scoped'
+import type { FriendPlayed, OwnMarketVisit } from '../db/scoped'
+import type { Form } from '../lib/form'
 import { type ShownImage, shownImage } from '../lib/image-url'
-import { Empty, Menu, MenuItem, Ticket, TopBar } from './components'
+import { prefectures } from '../lib/prefectures'
+import { Empty, Field, FormErrors, Menu, MenuItem, Pager, Ticket, TopBar } from './components'
 import {
   type AttemptStatus,
   countLabel,
@@ -42,7 +50,8 @@ export const formatPlayers = (min: number | null, max: number | null): string | 
   return null
 }
 
-const formatYen = (n: number): string => `¥${String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`
+export const formatYen = (n: number): string =>
+  `¥${String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`
 
 // today は todayJst()（YYYY-MM-DD）
 export const runStatus = (
@@ -291,13 +300,15 @@ export const WorkFriends = ({
   )
 }
 
-// editHref / runEditHref はオーナーのときだけ（作品と各回の「編集」）。images は MASTER_IMAGES === '1'
+// editHref / runEditHref はオーナーのときだけ（作品と各回の「編集」）。images は MASTER_IMAGES === '1'。
+// channels は「頒布・販売」の節（workChannels）
 export const WorkDetail = ({
   w,
   today,
   mine,
   counts,
   friends,
+  channels,
   editHref,
   runEditHref,
   images,
@@ -308,6 +319,7 @@ export const WorkDetail = ({
   counts: WorkCounts
   // その作品をプレイ済みのフレンド。null は未ログイン
   friends: FriendPlayed[] | null
+  channels: readonly WorkChannel[]
   editHref?: string
   runEditHref?: (runId: string) => string
   images: boolean
@@ -430,6 +442,7 @@ export const WorkDetail = ({
           <Empty>回の情報はまだありません</Empty>
         )}
       </div>
+      <WorkChannelsSection channels={channels} />
       {w.aliases.length ? (
         <div class="sect">
           <h2>別名</h2>
@@ -465,15 +478,17 @@ const EditLink = ({ href }: { href?: string }) =>
     </a>
   ) : undefined
 
-// images は MASTER_IMAGES === '1'（ロゴと作品一覧の画像）
+// images は MASTER_IMAGES === '1'（ロゴと作品一覧の画像）。booths は「出店」の節（orgBooths）
 export const OrgDetail = ({
   o,
   counts,
+  booths,
   editHref,
   images,
 }: {
   o: OrgDetailData
   counts?: Map<string, WorkCounts>
+  booths: readonly OrgBooth[]
   editHref?: string
   images: boolean
 }) => {
@@ -543,6 +558,19 @@ export const OrgDetail = ({
           <Empty>作品はまだ登録されていません。</Empty>
         )}
       </div>
+      {booths.length ? (
+        <div class="sect">
+          <h2>出店</h2>
+          <ul>
+            {booths.map((b) => (
+              <li>
+                <EditionLink e={b.edition} />
+                {b.boothNo ? ` · ${b.boothNo}` : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </>
   )
 }
@@ -590,5 +618,271 @@ export const VenueDetail = ({
         <Empty>この会場の公演はまだありません。</Empty>
       )}
     </div>
+  </>
+)
+
+// ---- 出店（/markets・/markets/:editionId）
+
+// 開催回の名前は「マーケット名 開催回の名前」で出す（開催回の名前だけでは「2026春」のようにどのマーケットか分からない）
+const editionName = (e: Pick<EditionRef, 'label' | 'marketName'>) => `${e.marketName} ${e.label}`
+
+const EditionLink = ({ e }: { e: EditionRef }) => <a href={`/markets/${e.id}`}>{editionName(e)}</a>
+
+// 開催回の期間。常設は無いので formatPeriod に isPermanent 0 で渡す
+const editionPeriod = (e: { startOn: string | null; endOn: string | null }) =>
+  formatPeriod({ ...e, isPermanent: 0 })
+
+// 作品ページの「頒布・販売」。販売の回（場所は RunPlace・期間）と頒布物（開催回・番号・出展者名）を 1 つの一覧に。
+// 頒布物が無ければ workChannels が空を返すので節を出さない
+const WorkChannelsSection = ({ channels }: { channels: readonly WorkChannel[] }) =>
+  channels.length ? (
+    <div class="sect">
+      <h2>頒布・販売</h2>
+      <ul>
+        {channels.map((ch) =>
+          ch.kind === 'sale' ? (
+            <li>
+              <RunPlace r={ch} />
+              {` · ${formatPeriod(ch)}`}
+            </li>
+          ) : (
+            <li>
+              <EditionLink e={ch.edition} />
+              {` · ${[ch.boothNo, ch.boothName].filter(Boolean).join(' · ')}`}
+            </li>
+          ),
+        )}
+      </ul>
+    </div>
+  ) : null
+
+// /markets。マーケットごとに開催回（新しい順）。行ごと開催回のページへ。
+// visited はログイン中だけ（自分が来場を記録した開催回の id。印「行った」）
+export const MarketsList = ({
+  markets,
+  visited,
+}: {
+  markets: readonly MarketListGroup[]
+  visited?: ReadonlySet<string>
+}) => (
+  <>
+    <TopBar back="/works" label="出店イベント" />
+    {markets.length ? (
+      markets.map((m) => (
+        <div class="sect">
+          <h2>{m.name}</h2>
+          <Menu>
+            {m.editions.map((e) => (
+              <MenuItem
+                label={
+                  visited?.has(e.id) ? (
+                    <>
+                      {e.label} <span class="mark">行った</span>
+                    </>
+                  ) : (
+                    e.label
+                  )
+                }
+                note={[editionPeriod(e), e.venueName, `ブース ${e.boothCount}`]
+                  .filter(Boolean)
+                  .join(' · ')}
+                href={`/markets/${e.id}`}
+              />
+            ))}
+          </Menu>
+        </div>
+      ))
+    ) : (
+      <Empty>出店イベントはまだ登録されていません。</Empty>
+    )}
+  </>
+)
+
+// 開催回ページの自分の来場（ログイン中だけ）。visits は visited_on DESC、values / errors は 400 の再描画のとき
+export type EditionVisits = {
+  visits: readonly OwnMarketVisit[]
+  values: Form
+  errors?: readonly string[]
+}
+
+// 来場の一覧と追加フォーム。削除は進行ログと同じく <details> を開いてから押す 2 段（JS なし）
+const VisitsSection = ({ editionId, mine }: { editionId: string; mine: EditionVisits }) => (
+  <div class="sect">
+    <h2>来場</h2>
+    {mine.visits.length ? (
+      <ul>
+        {mine.visits.map((v) => (
+          <li>
+            {v.visitedOn}
+            {v.memo ? (
+              <span class="note" style="display:block;white-space:pre-wrap">
+                {v.memo}
+              </span>
+            ) : null}
+            <details>
+              <summary class="note">削除</summary>
+              <form method="post" action={`/markets/${editionId}/visits/${v.id}/delete`}>
+                <button type="submit" class="btn danger">
+                  {v.visitedOn.slice(5).replace('-', '/')} の来場を削除
+                </button>
+              </form>
+            </details>
+          </li>
+        ))}
+      </ul>
+    ) : null}
+    <form method="post" action={`/markets/${editionId}/visits`} class="list">
+      <FormErrors errors={mine.errors ?? []} />
+      <Field label="来場日" name="visited_on" type="date" value={mine.values.visited_on} required />
+      <Field label="メモ" name="memo" multiline value={mine.values.memo} />
+      <button type="submit" class="btn pri">
+        来場を記録
+      </button>
+    </form>
+    <p class="note">来場の記録は自分だけに表示されます。</p>
+  </div>
+)
+
+// /markets/:editionId。ブースの並びは boothOrder（getEditionDetail）。
+// ブース名は団体に紐付いていれば団体ページへ、頒布物は作品に紐付いていれば作品ページへ（どちらも統合先の id）。
+// mine はログイン中だけ（自分の来場と追加フォーム）
+export const EditionDetail = ({
+  e,
+  page,
+  pageSize,
+  mine,
+}: {
+  e: EditionDetailData
+  page: number
+  pageSize: number
+  mine?: EditionVisits
+}) => (
+  <>
+    <TopBar back="/markets" label="出店イベント" />
+    <div class="card">
+      <span class="meta">{e.market.name}</span>
+      <span class="title" style="font-size:22px">
+        {e.label}
+      </span>
+      <dl class="kv">
+        <KvRow label="期間">{editionPeriod(e)}</KvRow>
+        {e.venue ? (
+          <KvRow label="会場">
+            <a href={`/venues/${e.venue.id}`}>
+              {[e.venue.prefecture, e.venue.name].filter(Boolean).join(' · ')}
+            </a>
+          </KvRow>
+        ) : null}
+        {e.market.siteUrl ? (
+          <KvRow label="公式サイト">
+            <Ext href={e.market.siteUrl}>{e.market.siteUrl}</Ext>
+          </KvRow>
+        ) : null}
+        {e.escapeIdUrl ? (
+          <KvRow label="escape.id">
+            <Ext href={e.escapeIdUrl}>{e.escapeIdUrl}</Ext>
+          </KvRow>
+        ) : null}
+        {e.sourceUrl ? (
+          <KvRow label="出典">
+            <Ext href={e.sourceUrl}>{e.sourceUrl}</Ext>
+          </KvRow>
+        ) : null}
+      </dl>
+    </div>
+    {mine ? <VisitsSection editionId={e.id} mine={mine} /> : null}
+    <div class="sect">
+      <h2>ブース</h2>
+      {e.booths.length ? (
+        <div class="list">
+          {e.booths.map((b) => (
+            <div class="card">
+              <div>
+                {b.boothNo ? `${b.boothNo} · ` : null}
+                {b.orgId ? (
+                  <a href={`/orgs/${b.orgId}`}>{b.nameAsListed}</a>
+                ) : (
+                  <span>{b.nameAsListed}</span>
+                )}
+              </div>
+              {b.days || b.detailUrl ? (
+                <div class="note">
+                  {b.days ? `出展日: ${b.days}` : null}
+                  {b.days && b.detailUrl ? ' · ' : null}
+                  {b.detailUrl ? <Ext href={b.detailUrl}>詳細ページ</Ext> : null}
+                </div>
+              ) : null}
+              {b.items.length ? (
+                <ul>
+                  {b.items.map((i) => (
+                    <li>
+                      {i.workId ? (
+                        <a href={`/works/${i.workId}`}>{i.titleAsListed}</a>
+                      ) : (
+                        <span>{i.titleAsListed}</span>
+                      )}
+                      {i.priceYen !== null ? ` · ${formatYen(i.priceYen)}` : null}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <Empty>ブースはまだ登録されていません。</Empty>
+      )}
+      <Pager base={`/markets/${e.id}`} page={page} hasNext={e.hasNext} size={pageSize} />
+    </div>
+  </>
+)
+
+// 都道府県ごとにまとめる。並びは prefectures の順、未設定（と一覧に無い値）は最後。各組の中は受け取った順（name_norm 順）
+const byPrefecture = (items: RoomVenue[]): { prefecture: string | null; venues: RoomVenue[] }[] => {
+  const groups = new Map<number, RoomVenue[]>()
+  for (const v of items) {
+    const i = v.prefecture ? (prefectures as readonly string[]).indexOf(v.prefecture) : -1
+    const k = i < 0 ? prefectures.length : i
+    groups.set(k, [...(groups.get(k) ?? []), v])
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([k, venues]) => ({ prefecture: prefectures[k] ?? null, venues }))
+}
+
+// ルーム型の店舗一覧（/rooms）。店舗 1 つ = 1 行で、作品は会場ページ（/venues/:id）で見る
+export const RoomVenueList = ({
+  items,
+  truncated,
+  loggedIn,
+}: {
+  items: RoomVenue[]
+  truncated: boolean
+  loggedIn: boolean
+}) => (
+  <>
+    <TopBar back="/works?kind=room" label="ルーム型の店舗" />
+    {items.length ? (
+      byPrefecture(items).map((g) => (
+        <div class="sect">
+          <h2>{g.prefecture ?? '都道府県未設定'}</h2>
+          <Menu>
+            {g.venues.map((v) => (
+              <MenuItem label={v.name} note={`${v.works}\u00a0作品`} href={`/venues/${v.id}`} />
+            ))}
+          </Menu>
+        </div>
+      ))
+    ) : (
+      <>
+        <Empty>ルーム型の店舗はまだ登録されていません。</Empty>
+        {loggedIn ? (
+          <p style="margin:0;text-align:center">
+            <a href="/requests/new?kind=new_room_venue">店舗の追加をリクエスト ›</a>
+          </p>
+        ) : null}
+      </>
+    )}
+    {truncated ? <p class="note">店舗が多いため一部だけ表示しています。</p> : null}
   </>
 )

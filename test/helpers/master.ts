@@ -225,3 +225,79 @@ export const insertRun = async (
   })
   return id
 }
+
+export const insertMarket = async (
+  env: Env,
+  m: { name: string; siteUrl?: string },
+): Promise<string> => {
+  const id = ulid()
+  await insert(env, 'market', { id, name: m.name, name_norm: norm(m.name), site_url: m.siteUrl })
+  return id
+}
+
+export const insertEdition = async (
+  env: Env,
+  e: {
+    marketId: string
+    label: string
+    startOn?: string
+    endOn?: string
+    venueId?: string
+    escapeIdUrl?: string
+    sourceUrl?: string
+    externalKey?: string
+  },
+): Promise<string> => {
+  const id = ulid()
+  await insert(env, 'market_edition', {
+    id,
+    market_id: e.marketId,
+    label: e.label,
+    start_on: e.startOn,
+    end_on: e.endOn,
+    venue_id: e.venueId,
+    escape_id_url: e.escapeIdUrl,
+    source_url: e.sourceUrl,
+    external_key: e.externalKey,
+  })
+  return id
+}
+
+export const insertBooth = async (
+  env: Env,
+  b: {
+    editionId: string
+    nameAsListed: string
+    organizationId?: string
+    boothNo?: string
+    detailUrl?: string
+    days?: string
+  },
+): Promise<string> => {
+  const id = ulid()
+  await insert(env, 'booth', {
+    id,
+    market_edition_id: b.editionId,
+    organization_id: b.organizationId,
+    name_as_listed: b.nameAsListed,
+    booth_no: b.boothNo,
+    detail_url: b.detailUrl,
+    days: b.days,
+  })
+  return id
+}
+
+export const insertBoothItem = async (
+  env: Env,
+  i: { boothId: string; titleAsListed: string; workId?: string; priceYen?: number },
+): Promise<string> => {
+  const id = ulid()
+  await insert(env, 'booth_item', {
+    id,
+    booth_id: i.boothId,
+    work_id: i.workId,
+    title_as_listed: i.titleAsListed,
+    price_yen: i.priceYen,
+  })
+  return id
+}
