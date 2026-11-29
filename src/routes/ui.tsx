@@ -12,6 +12,7 @@ import { friendCounts } from '../db/friends'
 import {
   EDITION_BOOTHS_PAGE,
   getEditionDetail,
+  getEditionRef,
   getOrg,
   getVenue,
   getWork,
@@ -30,18 +31,22 @@ import {
   attemptsCsv,
   buildExportJson,
   exportFilename,
+  marketVisitsCsv,
   parsePart,
   partsOf,
   sessionsCsv,
   wishlistCsv,
 } from '../lib/export'
+import { type Form, formOf } from '../lib/form'
 import { masterImagesOn } from '../lib/image-url'
 import { computeStats, defaultView, wishlistOldestDays } from '../lib/stats'
 import { nowIso, todayJst } from '../lib/time'
+import { marketVisitFields, parseMarketVisit } from '../records/validate'
 import { Empty, Field, Menu, MenuItem, Pager, SearchIcon, Switch, TopBar } from '../ui/components'
 import { DataPolicy, Document, Layout } from '../ui/Layout'
 import {
   EditionDetail,
+  type EditionVisits,
   MarketsList,
   OrgDetail,
   VenueDetail,
@@ -54,6 +59,9 @@ import { StatsPage } from '../ui/stats'
 const ui = new Hono<AppEnv>({ strict: false })
 
 ui.use('/stats', requireUser)
+// 来場の書き込み（/markets と開催回のページ自体は公開）
+ui.use('/markets/:editionId/visits', requireUser)
+ui.use('/markets/:editionId/visits/*', requireUser)
 ui.use('/settings/*', requireUser)
 // 設定は本人のデータなので共有キャッシュに載せない（既に付いていれば上書きしない）
 ui.use('/settings/*', async (c, next) => {
@@ -342,44 +350,103 @@ ui.get('/venues/:id', async (c) => {
   )
 })
 
-// 出店（公開。作品・団体・会場と同じく未ログインでも読める）。PC は 1 カラム（右ページに作品一覧の表紙を出さない）
-ui.get('/markets', async (c) =>
-  c.html(
+// 出店（公開。作品・団体・会場と同じく未ログインでも読める）。PC は 1 カラム（右ページに作品一覧の表紙を出さない）。
+// ログイン中は自分の来場（印「行った」・来場の節）を含むので共有キャッシュに載せない
+ui.get('/markets', async (c) => {
+  const db = c.get('db')
+  const user = c.get('user')
+  const [markets, visited] = await Promise.all([
+    listMarkets(db),
+    user ? scopedTo(db, user.id).own().visitedEditionIds() : undefined,
+  ])
+  if (user) c.header('Cache-Control', 'private, no-store')
+  return c.html(
     <Layout
       title="出店イベント"
       tab="works"
       single
-      left={<MarketsList markets={await listMarkets(c.get('db'))} />}
+      left={<MarketsList markets={markets} visited={visited} />}
     />,
-  ),
+  )
+})
+
+const editionNotFound = (c: Context<AppEnv>) =>
+  c.html(
+    <Layout title="見つかりませんでした" tab="works" single left={<NotFound back="/markets" />} />,
+    404,
+  )
+
+type EditionData = NonNullable<Awaited<ReturnType<typeof getEditionDetail>>>
+
+const editionPage = (e: EditionData, page: number, mine?: EditionVisits) => (
+  <Layout
+    title={`${e.market.name} ${e.label}`}
+    tab="works"
+    single
+    left={<EditionDetail e={e} page={page} pageSize={EDITION_BOOTHS_PAGE} mine={mine} />}
+  />
 )
 
 ui.get('/markets/:editionId', async (c) => {
+  const db = c.get('db')
+  const user = c.get('user')
+  const editionId = c.req.param('editionId')
   const page = toPage(c.req.query('page'))
-  const e = await getEditionDetail(c.get('db'), c.req.param('editionId'), page)
-  if (!e) {
-    return c.html(
-      <Layout
-        title="見つかりませんでした"
-        tab="works"
-        single
-        left={<NotFound back="/markets" />}
-      />,
-      404,
-    )
-  }
+  const [e, visits] = await Promise.all([
+    getEditionDetail(db, editionId, page),
+    user ? scopedTo(db, user.id).own().marketVisitsOf(editionId) : null,
+  ])
+  if (user) c.header('Cache-Control', 'private, no-store')
+  if (!e) return editionNotFound(c)
   // 範囲外の頁（2 頁目以降でブースが 0 件）は 1 頁目へ
   if (page > 1 && e.booths.length === 0) {
     return c.redirect(`/markets/${encodeURIComponent(e.id)}`, 302)
   }
-  return c.html(
-    <Layout
-      title={`${e.market.name} ${e.label}`}
-      tab="works"
-      single
-      left={<EditionDetail e={e} page={page} pageSize={EDITION_BOOTHS_PAGE} />}
-    />,
-  )
+  const values: Form = { visited_on: todayJst(), memo: '' }
+  return c.html(editionPage(e, page, visits ? { visits, values } : undefined))
+})
+
+const VISIT_DUPLICATE = 'その日は記録済みです。'
+// 1 つの開催回に記録できる来場の数
+const VISITS_PER_EDITION = 10
+
+// 来場の追加。開催回の id は URL の :editionId だけから取る。
+// 成功時は開催回の存在と本人の来場だけを読み、ブース・頒布物（getEditionDetail）は 400 の再描画のときだけ引く
+ui.post('/markets/:editionId/visits', async (c) => {
+  c.header('Cache-Control', 'private, no-store')
+  const db = c.get('db')
+  const own = scopedTo(db, currentUser(c).id).own()
+  const editionId = c.req.param('editionId')
+  const [ref, visits] = await Promise.all([
+    getEditionRef(db, editionId),
+    own.marketVisitsOf(editionId),
+  ])
+  if (!ref) return editionNotFound(c)
+  const f = formOf(await c.req.parseBody(), marketVisitFields)
+  const v = parseMarketVisit(f, { today: todayJst() })
+  let errors: string[]
+  if (!v.ok) errors = v.errors
+  else if (visits.some((x) => x.visitedOn === v.value.visitedOn)) errors = [VISIT_DUPLICATE]
+  else if (visits.length >= VISITS_PER_EDITION) {
+    errors = [`この開催回の来場は ${VISITS_PER_EDITION} 件までです。`]
+  }
+  // 確かめた後の二重登録（二度押しなど）は UNIQUE 違反で false
+  else if (!(await own.addMarketVisit(ref.id, v.value))) errors = [VISIT_DUPLICATE]
+  else return c.redirect(`/markets/${encodeURIComponent(ref.id)}`, 302)
+  const e = await getEditionDetail(db, ref.id, 1)
+  if (!e) return editionNotFound(c)
+  return c.html(editionPage(e, 1, { visits, values: f, errors }), 400)
+})
+
+// 来場の削除（確認なし。進行ログの削除と同じ）。他人の id・無い id・別の開催回の来場は 404
+ui.post('/markets/:editionId/visits/:visitId/delete', async (c) => {
+  c.header('Cache-Control', 'private, no-store')
+  const editionId = c.req.param('editionId')
+  const own = scopedTo(c.get('db'), currentUser(c).id).own()
+  if (!(await own.deleteMarketVisit(editionId, c.req.param('visitId')))) {
+    return editionNotFound(c)
+  }
+  return c.redirect(`/markets/${encodeURIComponent(editionId)}`, 302)
 })
 
 // year は 4 桁で STATS_MIN_YEAR〜今年（JST）。それ以外は今年
@@ -405,6 +472,8 @@ ui.get('/stats', async (c) => {
   const view = v === 'visit' || v === 'done' || v === 'all' ? v : defaultView(rows)
   // ラベルは並び順（同率・同数ならラベル順）にも使うので集計の前に引く。archived のジャンルも出す。
   // ジャンル別は来場型の見方にしか無いので、それ以外では引かない
+  // 「来場したイベント n 回」はふりかえりだけに出す
+  const marketVisits = view === 'all' ? await own.marketVisitCount() : undefined
   const genreRows =
     view === 'visit'
       ? await listGenres(db, { includeIds: [...new Set(genres.map((g) => g.genreId))] })
@@ -428,6 +497,7 @@ ui.get('/stats', async (c) => {
           thisYear={thisYear}
           minYear={STATS_MIN_YEAR}
           capped={capped}
+          marketVisits={marketVisits}
           wishlist={{
             total: wishlist.total,
             played: wishlist.played,
@@ -753,7 +823,8 @@ const ExportForm = (props: {
           ))}
         </Menu>
         <p class="note">
-          1 ファイルに記録 {EXPORT_PART} 件ずつ入ります。マイリストは 1 つ目のファイルに入ります。
+          1 ファイルに記録 {EXPORT_PART} 件ずつ入ります。マイリストと出店イベントの来場は 1
+          つ目のファイルに入ります。
         </p>
       </div>
       <div class="sect">
@@ -773,6 +844,7 @@ const ExportForm = (props: {
             />
           ))}
           <MenuItem label="マイリスト" href="/settings/export/wishlist.csv" />
+          <MenuItem label="出店イベントの来場" href="/settings/export/market-visits.csv" />
         </Menu>
         <p class="note">進行ログは、同じ番号の記録のファイルに入っている記録の分です。</p>
         <p class="note">
@@ -825,7 +897,7 @@ const exportHeaders = (contentType: string, filename: string) => ({
 
 const CSV_TYPE = 'text/csv; charset=utf-8'
 
-// wishlist は part 1 だけ
+// wishlist と market_visits は part 1 だけ
 ui.get('/settings/export/data.json', async (c) => {
   const user = currentUser(c)
   const own = scopedTo(c.get('db'), user.id).own()
@@ -833,11 +905,20 @@ ui.get('/settings/export/data.json', async (c) => {
   const p = await exportPartOf(c, own)
   if (p === null) return c.notFound()
   const { part, parts } = p
-  const [attempts, wishlist] = await Promise.all([
+  const [attempts, wishlist, marketVisits] = await Promise.all([
     own.exportPart(part, { spoiler }),
     part === 1 ? own.exportWishlist() : null,
+    part === 1 ? own.exportMarketVisits() : null,
   ])
-  const body = buildExportJson({ exportedAt: nowIso(), part, parts, spoiler, attempts, wishlist })
+  const body = buildExportJson({
+    exportedAt: nowIso(),
+    part,
+    parts,
+    spoiler,
+    attempts,
+    wishlist,
+    marketVisits,
+  })
   return c.body(
     body,
     200,
@@ -884,6 +965,17 @@ ui.get('/settings/export/wishlist.csv', async (c) => {
     wishlistCsv(items),
     200,
     exportHeaders(CSV_TYPE, exportFilename('wishlist', todayJst(), 1, 'csv')),
+  )
+})
+
+// 出店イベントの来場の全件。part は無いのでファイル名は p1
+ui.get('/settings/export/market-visits.csv', async (c) => {
+  const user = currentUser(c)
+  const visits = await scopedTo(c.get('db'), user.id).own().exportMarketVisits()
+  return c.body(
+    marketVisitsCsv(visits),
+    200,
+    exportHeaders(CSV_TYPE, exportFilename('market-visits', todayJst(), 1, 'csv')),
   )
 })
 

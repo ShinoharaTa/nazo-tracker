@@ -343,6 +343,7 @@ describe('/settings/export', () => {
         spoiler: false,
         attempts: [],
         wishlist: cut,
+        marketVisits: null,
       }),
     )
     expect(body.wishlist).toHaveLength(2)

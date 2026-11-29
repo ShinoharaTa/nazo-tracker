@@ -15,8 +15,10 @@ import type {
   WorkDetailData,
   WorkListItem,
 } from '../db/master'
+import type { OwnMarketVisit } from '../db/scoped'
+import type { Form } from '../lib/form'
 import { type ShownImage, shownImage } from '../lib/image-url'
-import { Empty, Menu, MenuItem, Pager, Ticket, TopBar } from './components'
+import { Empty, Field, FormErrors, Menu, MenuItem, Pager, Ticket, TopBar } from './components'
 import {
   type AttemptStatus,
   countLabel,
@@ -603,8 +605,15 @@ const WorkChannelsSection = ({ channels }: { channels: readonly WorkChannel[] })
     </div>
   ) : null
 
-// /markets。マーケットごとに開催回（新しい順）。行ごと開催回のページへ
-export const MarketsList = ({ markets }: { markets: readonly MarketListGroup[] }) => (
+// /markets。マーケットごとに開催回（新しい順）。行ごと開催回のページへ。
+// visited はログイン中だけ（自分が来場を記録した開催回の id。印「行った」）
+export const MarketsList = ({
+  markets,
+  visited,
+}: {
+  markets: readonly MarketListGroup[]
+  visited?: ReadonlySet<string>
+}) => (
   <>
     <TopBar back="/works" label="出店イベント" />
     {markets.length ? (
@@ -614,7 +623,15 @@ export const MarketsList = ({ markets }: { markets: readonly MarketListGroup[] }
           <Menu>
             {m.editions.map((e) => (
               <MenuItem
-                label={e.label}
+                label={
+                  visited?.has(e.id) ? (
+                    <>
+                      {e.label} <span class="mark">行った</span>
+                    </>
+                  ) : (
+                    e.label
+                  )
+                }
                 note={[editionPeriod(e), e.venueName, `ブース ${e.boothCount}`]
                   .filter(Boolean)
                   .join(' · ')}
@@ -630,16 +647,64 @@ export const MarketsList = ({ markets }: { markets: readonly MarketListGroup[] }
   </>
 )
 
+// 開催回ページの自分の来場（ログイン中だけ）。visits は visited_on DESC、values / errors は 400 の再描画のとき
+export type EditionVisits = {
+  visits: readonly OwnMarketVisit[]
+  values: Form
+  errors?: readonly string[]
+}
+
+// 来場の一覧と追加フォーム。削除は進行ログと同じく <details> を開いてから押す 2 段（JS なし）
+const VisitsSection = ({ editionId, mine }: { editionId: string; mine: EditionVisits }) => (
+  <div class="sect">
+    <h2>来場</h2>
+    {mine.visits.length ? (
+      <ul>
+        {mine.visits.map((v) => (
+          <li>
+            {v.visitedOn}
+            {v.memo ? (
+              <span class="note" style="display:block;white-space:pre-wrap">
+                {v.memo}
+              </span>
+            ) : null}
+            <details>
+              <summary class="note">削除</summary>
+              <form method="post" action={`/markets/${editionId}/visits/${v.id}/delete`}>
+                <button type="submit" class="btn danger">
+                  {v.visitedOn.slice(5).replace('-', '/')} の来場を削除
+                </button>
+              </form>
+            </details>
+          </li>
+        ))}
+      </ul>
+    ) : null}
+    <form method="post" action={`/markets/${editionId}/visits`} class="list">
+      <FormErrors errors={mine.errors ?? []} />
+      <Field label="来場日" name="visited_on" type="date" value={mine.values.visited_on} required />
+      <Field label="メモ" name="memo" multiline value={mine.values.memo} />
+      <button type="submit" class="btn pri">
+        来場を記録
+      </button>
+    </form>
+    <p class="note">来場の記録は自分だけに表示されます。</p>
+  </div>
+)
+
 // /markets/:editionId。ブースの並びは boothOrder（getEditionDetail）。
-// ブース名は団体に紐付いていれば団体ページへ、頒布物は作品に紐付いていれば作品ページへ（どちらも統合先の id）
+// ブース名は団体に紐付いていれば団体ページへ、頒布物は作品に紐付いていれば作品ページへ（どちらも統合先の id）。
+// mine はログイン中だけ（自分の来場と追加フォーム）
 export const EditionDetail = ({
   e,
   page,
   pageSize,
+  mine,
 }: {
   e: EditionDetailData
   page: number
   pageSize: number
+  mine?: EditionVisits
 }) => (
   <>
     <TopBar back="/markets" label="出店イベント" />
@@ -674,6 +739,7 @@ export const EditionDetail = ({
         ) : null}
       </dl>
     </div>
+    {mine ? <VisitsSection editionId={e.id} mine={mine} /> : null}
     <div class="sect">
       <h2>ブース</h2>
       {e.booths.length ? (

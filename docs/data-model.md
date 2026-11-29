@@ -154,7 +154,7 @@ escape.id は謎解きの「枠（チケット）」を売る場で、作品の�
   - `/markets/:editionId`（`getEditionDetail`）: 期間・会場・公式サイト（market.site_url）・escape.id・出典（source_url）と、ブースを `boothOrder` で 100 件ずつ（`?page=`。2 頁目以降でブースが 0 件なら 1 頁目へ 302）。開催回・ブース・頒布物（その頁のブースの分を `booth_id IN (SELECT … ORDER BY boothOrder LIMIT … OFFSET …)` の 1 文）の 3 文を並行に引く。ブースの行 = 番号・出展者名（団体に紐付いていれば団体ページへ）・出展日・詳細ページ（外部）・頒布物（作品に紐付いていれば作品ページへ、価格）。無い id は 404
   - 団体ページの節「出店」（`orgBooths`）: その団体のブースを開催回の新しい順に 20 件（「マーケット名 開催回の名前 · 番号」、番号なしは区切りごと出さない）。0 件なら節を出さない
   - 団体・作品・会場へのリンクは `COALESCE(merged_into_id, id)`（統合済みなら統合先。統合時の付け替えは `src/db/merge.ts`）
-  - 来場（market_visit）はまだ出さない。agent 用 API（`/api/agent/*`）には出店の情報を返さない
+  - 来場（market_visit、§3）は本人の分だけ、ログイン中の `/markets` の印と開催回のページの節「来場」に出す。ログイン中の応答は `Cache-Control: private, no-store`（未ログインの応答は変えない）。agent 用 API（`/api/agent/*`）には出店の情報も来場も返さない
 
 ## 3. ユーザー領域（本人。フレンドには status 射影のみ）
 
@@ -282,6 +282,11 @@ INDEX(user_id, status), INDEX(user_id, finished_on), INDEX(user_id, work_id), **
 ### market_visit（マーケット来場）
 `id, user_id, market_edition_id, visited_on, memo`
 - UNIQUE(user_id, market_edition_id, visited_on)（`market_visit_user_edition_day_unique`、0010）— 同じ日の重複防止 + 本人の絞り込み
+- **本人だけ**（フレンド・他人・未ログイン・agent・オーナーの管理画面にも出さない）。来場人数・集計は公開ページに出さない。専用の来場一覧ページは作らない。購入記録・ブースとは結び付けない。読み書きは `own()` の `marketVisitsOf` / `visitedEditionIds` / `addMarketVisit` / `deleteMarketVisit` / `marketVisitCount` / `exportMarketVisits` だけ
+- 書き込み（要ログイン。`requireUser` なので未ログインの POST は 401、Bearer 付きは 403、Origin 違いは CSRF で 403）:
+  - `POST /markets/:editionId/visits`: `visited_on`（必須、YYYY-MM-DD の実在する日、2000-01-01 以降、未来（今日 JST より後）は不可。開催回の期間とは照らし合わせない。フォームの既定は今日 JST）・`memo`（500 字、改行可）。同じ日の二重登録は 400「その日は記録済みです。」（先に本人の来場を見て弾き、その後の競合は UNIQUE 違反を `isUniqueViolation` で拾う）。1 つの開催回の来場は 10 件まで（超えたら 400「この開催回の来場は 10 件までです。」。エクスポートは上限なし）。無い開催回は 404。成功時は開催回の存在（`getEditionRef`）と本人の来場だけを読み、ブース・頒布物（`getEditionDetail`）は 400 の再描画のときだけ引く
+  - `POST /markets/:editionId/visits/:id/delete`: 確認なし（進行ログの削除と同じ）。他人の id・無い id・別の開催回の来場は 404 で行は残る
+- 表示: `/markets` の開催回の行に印「行った」、開催回のページに節「来場」（visited_on DESC、各行に削除）と追加フォーム。ふりかえり（`/stats?view=all`）に「来場したイベント n 回」（来場のある開催回の数 = `count(DISTINCT market_edition_id)`。同じ開催回に 2 日来場しても 1 回で、`/markets` の印と同じ単位）。退会で消える（`src/auth/account.ts`）
 
 ## 4. 補完パイプライン（→ [agent-pipeline.md](./agent-pipeline.md)）
 
@@ -497,7 +502,7 @@ GROUP BY w.work_id;
 - 全ての統計ビューは `user_id` 列を持ち、クエリ側が必ず `WHERE user_id = ?` を付ける（`scopedTo(viewer).own()` 経由でしか呼べない）。
 - INDEX(user_id, status) / (user_id, finished_on) / (user_id, work_id) / attempt_genre(user_id, genre_id) で 1 ユーザー数千件までは D1 の無料枠で十分。
 - `change_log` で全マスタ変更の履歴を持ち、提案由来か手編集かを追える。
-- エクスポート: 本人が `GET /settings/export`（cookie 認証。`/api/me` は作らない）から自分の attempt / session / genre / マイリストを取得。`/settings/export/data.json?part=N` は記録を `attempt.id ASC` で 500 件ずつ（`EXPORT_PART`）に分け、マイリストは part 1 だけに入れる。ネタバレメモは `spoiler=1` のときだけ含める（既定は含めない）。読むのは `own().exportCounts / exportPart / exportWishlist`、直列化は `src/lib/export.ts`。CSV は `attempts.csv?part=N[&spoiler=1]` / `sessions.csv?part=N`（同じ part の記録に属する進行ログ）/ `wishlist.csv`（全件）。UTF-8（BOM 付き）・CRLF・RFC 4180 の引用、文字列セルが `=` `+` `-` `@`（全角の `＝` `＋` `－` `＠` も）・タブ・CR・LF で始まるときは先頭に `'` を足す（数値・日付・id 列には足さない。元の値は JSON にある）。マイリストが上限を超えるときはエクスポート画面の件数に「先頭 5000 件まで」と出す。genres は ` | ` 区切り。画像一覧（画像本体は ZIP で別途）は P9 で足す。
+- エクスポート: 本人が `GET /settings/export`（cookie 認証。`/api/me` は作らない）から自分の attempt / session / genre / マイリストを取得。`/settings/export/data.json?part=N` は記録を `attempt.id ASC` で 500 件ずつ（`EXPORT_PART`）に分け、マイリストは part 1 だけに入れる。ネタバレメモは `spoiler=1` のときだけ含める（既定は含めない）。読むのは `own().exportCounts / exportPart / exportWishlist`、直列化は `src/lib/export.ts`。CSV は `attempts.csv?part=N[&spoiler=1]` / `sessions.csv?part=N`（同じ part の記録に属する進行ログ）/ `wishlist.csv`（全件）。UTF-8（BOM 付き）・CRLF・RFC 4180 の引用、文字列セルが `=` `+` `-` `@`（全角の `＝` `＋` `－` `＠` も）・タブ・CR・LF で始まるときは先頭に `'` を足す（数値・日付・id 列には足さない。元の値は JSON にある）。マイリストが上限を超えるときはエクスポート画面の件数に「先頭 5000 件まで」と出す。genres は ` | ` 区切り。出店イベントの来場は JSON の `market_visits`（part 1 だけ。`[{ id, market_edition: { id, label, market }, visited_on, memo }]`、visited_on ASC）と `market-visits.csv`（全件。列 `id, market_edition_id, market_name, edition_label, visited_on, memo`）、読むのは `own().exportMarketVisits`。画像一覧（画像本体は ZIP で別途）は P9 で足す。
   - 記録の `work.organization` は「回の主催 → 作品の主団体」（`v_attempt_enriched` と同じ）、マイリストの `work.organization` は作品の主団体。マイリストが上限（`EXPORT_WISHLIST_LIMIT` = 5000）で切れたときは `wishlist_truncated: true`。`wrangler d1 export` は障害時のバックアップ専用（design.md §6.4）。
 - 運用監視の総数（決定）: `COUNT(*)` だけのビュー `v_ops_totals`（users, attempts, images, image_bytes, wishlists）。ユーザー別の内訳を持たない。オーナー画面にこの値だけ出す。
 - 復旧: D1 Time Travel（30 日）。
