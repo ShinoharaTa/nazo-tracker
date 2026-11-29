@@ -172,6 +172,9 @@ const editionPage = async (
 
 const marketOf = (m: { row: MarketRow }) => ({ id: m.row.id, name: m.row.name })
 
+// 開催回の作成フォームの送信先（GET の表示・検証エラーの再表示・競合の再表示で共有）
+const newEditionAction = (marketId: string) => `/admin/markets/${marketId}/editions/new`
+
 // 検証から書き込みまでの間に同じ escape_id_url / external_key の開催回が入った（二度押しなど）ときのエラー文。
 // UNIQUE 違反でなければ null。どちらの UNIQUE かは SQLite のエラー文の列名で見分ける
 const editionConflict = (e: unknown): string | null => {
@@ -187,7 +190,7 @@ markets.get('/markets/:id/editions/new', async (c) => {
   return c.html(
     await editionPage(db, {
       title: '開催回を追加',
-      action: `/admin/markets/${m.row.id}ions/new`,
+      action: newEditionAction(m.row.id),
       market: marketOf(m),
       values: emptyForm(editionFields),
     }),
@@ -204,7 +207,7 @@ markets.post('/markets/:id/editions/new', async (c) => {
     return c.html(
       await editionPage(db, {
         title: '開催回を追加',
-        action: `/admin/markets/${m.row.id}ions/new`,
+        action: newEditionAction(m.row.id),
         market: marketOf(m),
         values: form,
         errors: v.errors,
@@ -221,7 +224,7 @@ markets.post('/markets/:id/editions/new', async (c) => {
     return c.html(
       await editionPage(db, {
         title: '開催回を追加',
-        action: `/admin/markets/${m.row.id}/editions/new`,
+        action: newEditionAction(m.row.id),
         market: marketOf(m),
         values: form,
         errors: [conflict],
