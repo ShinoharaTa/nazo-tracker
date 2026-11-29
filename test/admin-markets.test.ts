@@ -27,10 +27,10 @@ const post = (
     env,
   )
 
-// /admin/markets/<id>/edit?saved=1 や /admin/editions/<id>/edit?saved=1 の id
+// /admin/markets/<id>?saved=1 や /admin/editions/<id>?saved=1 の id
 const idFromLocation = (res: Response, base: string) => {
   const loc = res.headers.get('location') ?? ''
-  const m = new RegExp(`^${base}/([^/?]+)/edit\\?saved=1$`).exec(loc)
+  const m = new RegExp(`^${base}/([^/?]+)\\?saved=1$`).exec(loc)
   if (!m) throw new Error(`unexpected location: ${loc}`)
   return m[1]
 }
@@ -126,9 +126,9 @@ describe('認可', () => {
     for (const path of [
       '/admin/markets',
       '/admin/markets/new',
-      `/admin/markets/${marketId}/edit`,
+      `/admin/markets/${marketId}`,
       `/admin/markets/${marketId}/editions/new`,
-      `/admin/editions/${editionId}/edit`,
+      `/admin/editions/${editionId}`,
     ]) {
       expect((await get(path, member.cookie)).status).toBe(404)
     }
@@ -145,11 +145,71 @@ describe('認可', () => {
       ).status,
     ).toBe(404)
     expect(
-      (await post(`/admin/editions/${editionId}/edit`, { label: '書き換え' }, member.cookie))
-        .status,
+      (await post(`/admin/editions/${editionId}`, { label: '書き換え' }, member.cookie)).status,
     ).toBe(404)
     expect(await count('market', 'name = ?', 'メンバー市')).toBe(0)
     expect(await count('market_edition', 'label IN (?, ?)', 'メンバー回', '書き換え')).toBe(0)
+  })
+
+  it('未ログインで /admin/editions/* と開催回の作成は /login へ、POST は 401', async () => {
+    const marketId = await insertMarket(env, { name: '未ログイン確認マーケット' })
+    const editionId = await insertEdition(env, { marketId, label: '未ログイン確認回' })
+    for (const path of [
+      `/admin/editions/${editionId}`,
+      `/admin/markets/${marketId}`,
+      `/admin/markets/${marketId}/editions/new`,
+    ]) {
+      const res = await get(path)
+      expect(res.status).toBe(302)
+      expect(res.headers.get('location')).toBe('/login')
+    }
+    expect(
+      (await post(`/admin/editions/${editionId}`, { label: '未ログイン書き換え' })).status,
+    ).toBe(401)
+    expect(
+      (await post(`/admin/markets/${marketId}/editions/new`, { label: '未ログイン回' })).status,
+    ).toBe(401)
+    expect(
+      await count('market_edition', 'label IN (?, ?)', '未ログイン書き換え', '未ログイン回'),
+    ).toBe(0)
+  })
+
+  it('member のマーケット更新 POST は 404 で書かれない', async () => {
+    const marketId = await insertMarket(env, { name: 'メンバー更新マーケット' })
+    const res = await post(
+      `/admin/markets/${marketId}`,
+      { name: 'メンバーが変えた' },
+      member.cookie,
+    )
+    expect(res.status).toBe(404)
+    expect(await count('market', 'id = ? AND name = ?', marketId, 'メンバー更新マーケット')).toBe(1)
+    expect(await logsOf(marketId)).toHaveLength(0)
+  })
+
+  it('Authorization 付きは owner の cookie があっても 403', async () => {
+    const marketId = await insertMarket(env, { name: 'Bearer確認マーケット' })
+    const editionId = await insertEdition(env, { marketId, label: 'Bearer確認回' })
+    const req = (path: string, method: 'GET' | 'POST') =>
+      app.request(
+        path,
+        {
+          method,
+          headers: {
+            Authorization: 'Bearer nazo_x',
+            Cookie: owner.cookie,
+            Origin: ORIGIN,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body:
+            method === 'POST' ? new URLSearchParams({ label: 'Bearer回' }).toString() : undefined,
+        },
+        env,
+      )
+    expect((await req('/admin/markets', 'GET')).status).toBe(403)
+    expect((await req(`/admin/editions/${editionId}`, 'GET')).status).toBe(403)
+    expect((await req(`/admin/markets/${marketId}/editions/new`, 'POST')).status).toBe(403)
+    expect((await req(`/admin/editions/${editionId}`, 'POST')).status).toBe(403)
+    expect(await count('market_edition', 'label = ?', 'Bearer回')).toBe(0)
   })
 
   it('CSRF: Origin が違う・無い POST は 403 で書かない', async () => {
@@ -195,7 +255,7 @@ describe('マーケット', () => {
       actor_user_id: owner.userId,
     })
 
-    const page = await (await get(`/admin/markets/${id}/edit?saved=1`, owner.cookie)).text()
+    const page = await (await get(`/admin/markets/${id}?saved=1`, owner.cookie)).text()
     expect(page).toContain('保存しました')
     expect(page).toContain('value="ゲームマーケット　ＴＥＳＴ"')
     expect(page).toContain('開催回はまだありません。')
@@ -208,15 +268,17 @@ describe('マーケット', () => {
     expect(res.status).toBe(400)
     const html = await res.text()
     expect(html).toContain('role="alert"')
-    expect(html).toContain('同じ名前があります')
+    expect(html).toContain(
+      '同じ名前のマーケットがあります（ナゾトキマーケット）。年や回は開催回に入れてください。',
+    )
     expect(await count('market', 'name_norm = ?', 'ナゾトキマーケット')).toBe(1)
     const edit = await post(
-      `/admin/markets/${id}/edit`,
+      `/admin/markets/${id}`,
       { name: 'ナゾトキマーケット', site_url: 'https://nazo.example/' },
       owner.cookie,
     )
     expect(edit.status).toBe(302)
-    expect(edit.headers.get('location')).toBe(`/admin/markets/${id}/edit?saved=1`)
+    expect(edit.headers.get('location')).toBe(`/admin/markets/${id}?saved=1`)
   })
 
   it.each<[string, Record<string, string>]>([
@@ -233,7 +295,7 @@ describe('マーケット', () => {
   it('編集で change_log に update。無変更なら増えない', async () => {
     const id = await insertMarket(env, { name: '編集マーケット' })
     const body = { name: '編集マーケット（改）', site_url: 'https://edit.example/' }
-    const res = await post(`/admin/markets/${id}/edit`, body, owner.cookie)
+    const res = await post(`/admin/markets/${id}`, body, owner.cookie)
     expect(res.status).toBe(302)
     const logs = await logsOf(id)
     expect(logs).toHaveLength(1)
@@ -244,21 +306,21 @@ describe('マーケット', () => {
       name_norm: '編集マーケット改',
       site_url: 'https://edit.example/',
     })
-    await post(`/admin/markets/${id}/edit`, body, owner.cookie)
+    await post(`/admin/markets/${id}`, body, owner.cookie)
     expect(await logsOf(id)).toHaveLength(1)
   })
 
   it('管理一覧は名前の部分一致で、行は編集ページへ', async () => {
     const id = await insertMarket(env, { name: 'イチラン謎マーケット' })
     const html = await (await get('/admin/markets?q=ｲﾁﾗﾝ', owner.cookie)).text()
-    expect(html).toContain(`href="/admin/markets/${id}/edit"`)
+    expect(html).toContain(`href="/admin/markets/${id}"`)
     expect(html).toContain('イチラン謎マーケット')
     expect(html).toContain('href="/admin/markets/new"')
   })
 
   it('存在しない id は 404', async () => {
-    expect((await get('/admin/markets/nope/edit', owner.cookie)).status).toBe(404)
-    expect((await post('/admin/markets/nope/edit', { name: 'x' }, owner.cookie)).status).toBe(404)
+    expect((await get('/admin/markets/nope', owner.cookie)).status).toBe(404)
+    expect((await post('/admin/markets/nope', { name: 'x' }, owner.cookie)).status).toBe(404)
     expect((await get('/admin/markets/nope/editions/new', owner.cookie)).status).toBe(404)
     expect(
       (await post('/admin/markets/nope/editions/new', { label: 'x' }, owner.cookie)).status,
@@ -320,14 +382,23 @@ describe('開催回', () => {
       actor_user_id: owner.userId,
     })
 
-    const page = await (await get(`/admin/editions/${id}/edit?saved=1`, owner.cookie)).text()
+    const page = await (await get(`/admin/editions/${id}?saved=1`, owner.cookie)).text()
     expect(page).toContain('保存しました')
     expect(page).toContain(`<option value="${venue}" selected="">`)
-    expect(page).toContain(`href="/admin/markets/${marketId}/edit"`)
+    expect(page).toContain(`href="/admin/markets/${marketId}"`)
 
-    const marketPage = await (await get(`/admin/markets/${marketId}/edit`, owner.cookie)).text()
-    expect(marketPage).toContain(`href="/admin/editions/${id}/edit"`)
+    const marketPage = await (await get(`/admin/markets/${marketId}`, owner.cookie)).text()
+    expect(marketPage).toContain(`href="/admin/editions/${id}"`)
     expect(marketPage).toContain('2026 秋 · 2026-11-14〜2026-11-15 · 出店の会場')
+  })
+
+  it('開催回の名前の項目名と placeholder', async () => {
+    const form = await (await get(`/admin/markets/${marketId}/editions/new`, owner.cookie)).text()
+    expect(form).toContain('開催回の名前')
+    expect(form).toContain('placeholder="2026春"')
+    const res = await post(`/admin/markets/${marketId}/editions/new`, { label: '' }, owner.cookie)
+    expect(res.status).toBe(400)
+    expect(await res.text()).toContain('開催回の名前を入力してください。')
   })
 
   it('開始日が終了日より後 → 400', async () => {
@@ -371,6 +442,108 @@ describe('開催回', () => {
     expect(other.status).toBe(302)
   })
 
+  it('同じマーケットで同じ名前（trim 後の完全一致）→ 400。別のマーケット・表記違い・自分自身は通る', async () => {
+    const id = await insertEdition(env, { marketId, label: '2026春' })
+    const res = await post(
+      `/admin/markets/${marketId}/editions/new`,
+      { label: '  2026春 ' },
+      owner.cookie,
+    )
+    expect(res.status).toBe(400)
+    expect(await res.text()).toContain('このマーケットに同じ名前の開催回があります。')
+    expect(await count('market_edition', 'market_id = ? AND label = ?', marketId, '2026春')).toBe(1)
+    // norm() では比べない（全角は別の名前）
+    expect(
+      (await post(`/admin/markets/${marketId}/editions/new`, { label: '２０２６春' }, owner.cookie))
+        .status,
+    ).toBe(302)
+    expect(
+      (
+        await post(
+          `/admin/markets/${otherMarketId}/editions/new`,
+          { label: '2026春' },
+          owner.cookie,
+        )
+      ).status,
+    ).toBe(302)
+    expect(
+      (
+        await post(
+          `/admin/editions/${id}`,
+          { label: '2026春', start_on: '2026-04-01' },
+          owner.cookie,
+        )
+      ).status,
+    ).toBe(302)
+    // 更新で別の開催回と同じ名前にするのは 400
+    const other = await insertEdition(env, { marketId, label: '2026夏' })
+    const dup = await post(`/admin/editions/${other}`, { label: '2026春' }, owner.cookie)
+    expect(dup.status).toBe(400)
+    expect(await dup.text()).toContain('このマーケットに同じ名前の開催回があります。')
+  })
+
+  // 検証の SELECT の後、書き込みの直前に同じ値の行を入れて競合（二度押しなど）を再現する。
+  // trigger の行も同じ batch で巻き戻るので、応答の後に行は増えていない
+  const withRaceTrigger = async (when: string, fn: () => Promise<void>) => {
+    await env.DB.prepare(
+      `CREATE TRIGGER race_market_edition BEFORE INSERT ON market_edition WHEN ${when}
+       BEGIN INSERT INTO market_edition (id, market_id, label, escape_id_url, external_key)
+       VALUES ('race-' || NEW.id, NEW.market_id, 'race', NEW.escape_id_url, NEW.external_key); END`,
+    ).run()
+    try {
+      await fn()
+    } finally {
+      await env.DB.prepare('DROP TRIGGER race_market_edition').run()
+    }
+  }
+
+  it('検証の後に同じ escape_id_url / external_key が入っても、作成の UNIQUE 違反を 400 にする', async () => {
+    await withRaceTrigger("NEW.id NOT LIKE 'race-%'", async () => {
+      const url = await post(
+        `/admin/markets/${marketId}/editions/new`,
+        { label: '競合URL回', escape_id_url: 'https://escape.id/race-org/e-race/' },
+        owner.cookie,
+      )
+      expect(url.status).toBe(400)
+      expect(await url.text()).toContain('同じ escape.id URL の開催回があります。')
+      const key = await post(
+        `/admin/markets/${marketId}/editions/new`,
+        { label: '競合キー回', external_key: 'racekey' },
+        owner.cookie,
+      )
+      expect(key.status).toBe(400)
+      expect(await key.text()).toContain('このマーケットに同じ外部キーの開催回があります。')
+    })
+    expect(await count('market_edition', "label IN ('競合URL回', '競合キー回', 'race')")).toBe(0)
+  })
+
+  it('検証の後に同じ external_key が入っても、更新の UNIQUE 違反を 400 にする', async () => {
+    const id = await insertEdition(env, { marketId, label: '競合更新回' })
+    // 更新の UPDATE の前に、同じマーケット・同じ external_key の行を別に入れる
+    await env.DB.prepare(
+      `CREATE TRIGGER race_market_edition_update BEFORE UPDATE ON market_edition WHEN NEW.id = '${id}'
+       BEGIN INSERT INTO market_edition (id, market_id, label, external_key)
+       VALUES ('race-u-' || NEW.id, NEW.market_id, 'race', NEW.external_key); END`,
+    ).run()
+    try {
+      const res = await post(
+        `/admin/editions/${id}`,
+        { label: '競合更新回', external_key: 'raceupd' },
+        owner.cookie,
+      )
+      expect(res.status).toBe(400)
+      expect(await res.text()).toContain('このマーケットに同じ外部キーの開催回があります。')
+    } finally {
+      await env.DB.prepare('DROP TRIGGER race_market_edition_update').run()
+    }
+    const row = await env.DB.prepare('SELECT external_key FROM market_edition WHERE id = ?')
+      .bind(id)
+      .first<{ external_key: string | null }>()
+    expect(row?.external_key).toBeNull()
+    expect(await logsOf(id)).toHaveLength(0)
+    expect(await count('market_edition', 'id = ?', `race-u-${id}`)).toBe(0)
+  })
+
   it('同じ escape_id_url → 400（別のマーケットでも）', async () => {
     await insertEdition(env, {
       marketId: otherMarketId,
@@ -388,8 +561,8 @@ describe('開催回', () => {
   })
 
   it.each<[string, Record<string, string>]>([
-    ['ラベルが空', { label: '' }],
-    ['ラベルが 61 文字', { label: 'あ'.repeat(61) }],
+    ['開催回の名前が空', { label: '' }],
+    ['開催回の名前が 61 文字', { label: 'あ'.repeat(61) }],
     ['開始日が実在しない', { label: '項目エラー回', start_on: '2026-02-30' }],
     [
       'escape_id_url が団体 URL',
@@ -418,9 +591,9 @@ describe('開催回', () => {
       external_key: 'editkey',
       escape_id_url: 'https://escape.id/edit-org/e-edit/',
     }
-    const res = await post(`/admin/editions/${id}/edit`, body, owner.cookie)
+    const res = await post(`/admin/editions/${id}`, body, owner.cookie)
     expect(res.status).toBe(302)
-    expect(res.headers.get('location')).toBe(`/admin/editions/${id}/edit?saved=1`)
+    expect(res.headers.get('location')).toBe(`/admin/editions/${id}?saved=1`)
     const logs = await logsOf(id)
     expect(logs).toHaveLength(1)
     expect(logs[0]).toMatchObject({ table_name: 'market_edition', action: 'update' })
@@ -433,7 +606,7 @@ describe('開催回', () => {
       start_on: '2026-05-01',
       market_id: marketId,
     })
-    await post(`/admin/editions/${id}/edit`, body, owner.cookie)
+    await post(`/admin/editions/${id}`, body, owner.cookie)
     expect(await logsOf(id)).toHaveLength(1)
   })
 
@@ -445,15 +618,15 @@ describe('開催回', () => {
       sourceUrl: 'https://fill.example/',
       externalKey: 'fillkey',
     })
-    const res = await get(`/admin/editions/${id}/edit`, owner.cookie)
+    const res = await get(`/admin/editions/${id}`, owner.cookie)
     expect(res.status).toBe(200)
     const html = await res.text()
     expect(html).toContain('value="埋め戻し回"')
     expect(html).toContain('value="2026-04-01"')
     expect(html).toContain('value="https://fill.example/"')
     expect(html).toContain('value="fillkey"')
-    expect((await get('/admin/editions/nope/edit', owner.cookie)).status).toBe(404)
-    expect((await post('/admin/editions/nope/edit', { label: 'x' }, owner.cookie)).status).toBe(404)
+    expect((await get('/admin/editions/nope', owner.cookie)).status).toBe(404)
+    expect((await post('/admin/editions/nope', { label: 'x' }, owner.cookie)).status).toBe(404)
   })
 
   it('マーケットの編集ページの開催回は start_on の新しい順で、未定は最後', async () => {
@@ -461,8 +634,8 @@ describe('開催回', () => {
     const none = await insertEdition(env, { marketId: m, label: '未定の回' })
     const old = await insertEdition(env, { marketId: m, label: '古い回', startOn: '2025-05-01' })
     const neu = await insertEdition(env, { marketId: m, label: '新しい回', startOn: '2026-05-01' })
-    const html = await (await get(`/admin/markets/${m}/edit`, owner.cookie)).text()
-    const pos = [neu, old, none].map((id) => html.indexOf(`/admin/editions/${id}/edit`))
+    const html = await (await get(`/admin/markets/${m}`, owner.cookie)).text()
+    const pos = [neu, old, none].map((id) => html.indexOf(`/admin/editions/${id}"`))
     expect(pos.every((p) => p > 0)).toBe(true)
     expect([...pos].sort((a, b) => a - b)).toEqual(pos)
   })

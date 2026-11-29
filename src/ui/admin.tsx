@@ -554,7 +554,7 @@ export const MarketEditionsSection = ({
               .filter(Boolean)
               .join(' · ')}
             note="編集"
-            href={`/admin/editions/${e.id}/edit`}
+            href={`/admin/editions/${e.id}`}
           />
         ))}
       </Menu>
@@ -575,7 +575,7 @@ export const EditionForm = ({
 }: FormProps & { venues: readonly VenueOption[] }) => (
   <form method="post" action={action} class="list">
     <FormErrors errors={errors} />
-    <Field label="ラベル" name="label" value={values.label} required />
+    <Field label="開催回の名前" name="label" value={values.label} placeholder="2026春" required />
     <div class="grid2">
       <Field label="開始日" name="start_on" type="date" value={values.start_on} />
       <Field label="終了日" name="end_on" type="date" value={values.end_on} />

@@ -846,16 +846,37 @@ export const getAdminMarket = async (db: Db, id: string) => {
 export const getEditionRow = (db: Db, id: string) =>
   db.select().from(marketEdition).where(eq(marketEdition.id, id)).get()
 
-// name_norm が同じマーケット（exceptId 以外）があるか
+// name_norm が同じマーケット（exceptId 以外）の名前。無ければ null
 export const marketNameNormTaken = async (
   db: Db,
   nameNorm: string,
   exceptId?: string,
+): Promise<string | null> =>
+  (
+    await db
+      .select({ name: market.name })
+      .from(market)
+      .where(and(eq(market.nameNorm, nameNorm), exceptId ? ne(market.id, exceptId) : undefined))
+      .get()
+  )?.name ?? null
+
+// 同じマーケットに label が同じ（完全一致）開催回（exceptId 以外）があるか
+export const editionLabelTaken = async (
+  db: Db,
+  marketId: string,
+  label: string,
+  exceptId?: string,
 ): Promise<boolean> =>
   !!(await db
-    .select({ id: market.id })
-    .from(market)
-    .where(and(eq(market.nameNorm, nameNorm), exceptId ? ne(market.id, exceptId) : undefined))
+    .select({ id: marketEdition.id })
+    .from(marketEdition)
+    .where(
+      and(
+        eq(marketEdition.marketId, marketId),
+        eq(marketEdition.label, label),
+        exceptId ? ne(marketEdition.id, exceptId) : undefined,
+      ),
+    )
     .get())
 
 // escape_id_url が同じ開催回（exceptId 以外。マーケットを問わない）があるか

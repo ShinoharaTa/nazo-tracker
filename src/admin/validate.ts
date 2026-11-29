@@ -6,6 +6,7 @@ import type { Db } from '../db/client'
 import {
   editionEscapeUrlTaken,
   editionExternalKeyTaken,
+  editionLabelTaken,
   isLiveOrg,
   isLiveVenue,
   liveOrgImageBlocked,
@@ -317,8 +318,9 @@ export const validateMarket = async (db: Db, f: Form, selfId?: string) => {
   const errors: string[] = []
   const name = field(errors, '名前', f.name, str(MARKET_NAME_MAX), true)
   const siteUrl = field(errors, '公式サイト', f.site_url, url())
-  if (name && (await marketNameNormTaken(db, norm(name), selfId))) {
-    errors.push('同じ名前があります。')
+  const taken = name ? await marketNameNormTaken(db, norm(name), selfId) : null
+  if (taken) {
+    errors.push(`同じ名前のマーケットがあります（${taken}）。年や回は開催回に入れてください。`)
   }
   return done<MarketInput>(errors, { name: name ?? '', siteUrl })
 }
@@ -351,10 +353,15 @@ export type EditionInput = {
   externalKey: string | null
 }
 
-// external_key の重複は同じマーケットの中だけ（UNIQUE(market_id, external_key)）。escape_id_url は全開催回で重複不可
+// 開催回の重複のエラー文。書き込みの UNIQUE 違反（検証の後の競合）でも同じ文を出す
+export const EDITION_ESCAPE_URL_TAKEN = '同じ escape.id URL の開催回があります。'
+export const EDITION_EXTERNAL_KEY_TAKEN = 'このマーケットに同じ外部キーの開催回があります。'
+
+// 名前の重複は同じマーケットの中だけ・trim 後の完全一致（DB の UNIQUE は無い）。
+// external_key の重複も同じマーケットの中だけ（UNIQUE(market_id, external_key)）。escape_id_url は全開催回で重複不可
 export const validateEdition = async (db: Db, f: Form, marketId: string, selfId?: string) => {
   const errors: string[] = []
-  const label = field(errors, 'ラベル', f.label, str(EDITION_LABEL_MAX), true)
+  const label = field(errors, '開催回の名前', f.label, str(EDITION_LABEL_MAX), true)
   const startOn = field(errors, '開始日', f.start_on, date())
   const endOn = field(errors, '終了日', f.end_on, date())
   const venueId = await refId(errors, '会場', f.venue_id, (id) => isLiveVenue(db, id))
@@ -362,11 +369,14 @@ export const validateEdition = async (db: Db, f: Form, marketId: string, selfId?
   const sourceUrl = field(errors, '出典の URL', f.source_url, url())
   const key = field(errors, '外部キー', f.external_key, externalKey())
   if (startOn && endOn && startOn > endOn) errors.push('開始日は終了日より前にしてください。')
+  if (label && (await editionLabelTaken(db, marketId, label, selfId))) {
+    errors.push('このマーケットに同じ名前の開催回があります。')
+  }
   if (escapeIdUrl && (await editionEscapeUrlTaken(db, escapeIdUrl, selfId))) {
-    errors.push('同じ escape.id URL の開催回があります。')
+    errors.push(EDITION_ESCAPE_URL_TAKEN)
   }
   if (key && (await editionExternalKeyTaken(db, marketId, key, selfId))) {
-    errors.push('このマーケットに同じ外部キーの開催回があります。')
+    errors.push(EDITION_EXTERNAL_KEY_TAKEN)
   }
   return done<EditionInput>(errors, {
     label: label ?? '',

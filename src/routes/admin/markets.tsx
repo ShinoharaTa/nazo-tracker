@@ -4,6 +4,8 @@
 
 import { Hono } from 'hono'
 import {
+  EDITION_ESCAPE_URL_TAKEN,
+  EDITION_EXTERNAL_KEY_TAKEN,
   editionFields,
   emptyForm,
   type Form,
@@ -24,6 +26,7 @@ import {
 } from '../../db/master'
 import { createEdition, createMarket, updateEdition, updateMarket } from '../../db/master-write'
 import type { AppEnv } from '../../env'
+import { isUniqueViolation } from '../../lib/db-error'
 import {
   AdminNotFound,
   AdminPage,
@@ -100,16 +103,16 @@ markets.post('/markets/new', async (c) => {
     )
   }
   const id = await createMarket(db, v.value, { actor: { userId: currentUser(c).id } })
-  return c.redirect(`/admin/markets/${id}/edit?saved=1`, 302)
+  return c.redirect(`/admin/markets/${id}?saved=1`, 302)
 })
 
-markets.get('/markets/:id/edit', async (c) => {
+markets.get('/markets/:id', async (c) => {
   const m = await getAdminMarket(c.get('db'), c.req.param('id'))
   if (!m) return c.html(notFound(), 404)
   return c.html(
     marketPage({
       title: 'マーケットを編集',
-      action: `/admin/markets/${m.row.id}/edit`,
+      action: `/admin/markets/${m.row.id}`,
       values: marketFormOf(m.row),
       saved: c.req.query('saved') === '1',
       id: m.row.id,
@@ -118,7 +121,7 @@ markets.get('/markets/:id/edit', async (c) => {
   )
 })
 
-markets.post('/markets/:id/edit', async (c) => {
+markets.post('/markets/:id', async (c) => {
   const db = c.get('db')
   const m = await getAdminMarket(db, c.req.param('id'))
   if (!m) return c.html(notFound(), 404)
@@ -128,7 +131,7 @@ markets.post('/markets/:id/edit', async (c) => {
     return c.html(
       marketPage({
         title: 'マーケットを編集',
-        action: `/admin/markets/${m.row.id}/edit`,
+        action: `/admin/markets/${m.row.id}`,
         values: form,
         errors: v.errors,
         id: m.row.id,
@@ -138,7 +141,7 @@ markets.post('/markets/:id/edit', async (c) => {
     )
   }
   await updateMarket(db, m.row, v.value, { actor: { userId: currentUser(c).id } })
-  return c.redirect(`/admin/markets/${m.row.id}/edit?saved=1`, 302)
+  return c.redirect(`/admin/markets/${m.row.id}?saved=1`, 302)
 })
 
 const editionPage = async (
@@ -153,7 +156,7 @@ const editionPage = async (
   },
 ) => (
   <AdminPage section="master" title={p.title}>
-    <TopBar back={`/admin/markets/${p.market.id}/edit`} label={p.title} />
+    <TopBar back={`/admin/markets/${p.market.id}`} label={p.title} />
     <div class="sect" style="margin-top:4px">
       <p class="note">{p.market.name}</p>
       {p.saved ? <Saved /> : null}
@@ -169,6 +172,14 @@ const editionPage = async (
 
 const marketOf = (m: { row: MarketRow }) => ({ id: m.row.id, name: m.row.name })
 
+// 検証から書き込みまでの間に同じ escape_id_url / external_key の開催回が入った（二度押しなど）ときのエラー文。
+// UNIQUE 違反でなければ null。どちらの UNIQUE かは SQLite のエラー文の列名で見分ける
+const editionConflict = (e: unknown): string | null => {
+  if (!isUniqueViolation(e)) return null
+  const msg = String((e as { cause?: unknown })?.cause ?? e)
+  return msg.includes('escape_id_url') ? EDITION_ESCAPE_URL_TAKEN : EDITION_EXTERNAL_KEY_TAKEN
+}
+
 markets.get('/markets/:id/editions/new', async (c) => {
   const db = c.get('db')
   const m = await getAdminMarket(db, c.req.param('id'))
@@ -176,7 +187,7 @@ markets.get('/markets/:id/editions/new', async (c) => {
   return c.html(
     await editionPage(db, {
       title: '開催回を追加',
-      action: `/admin/markets/${m.row.id}/editions/new`,
+      action: `/admin/markets/${m.row.id}ions/new`,
       market: marketOf(m),
       values: emptyForm(editionFields),
     }),
@@ -193,7 +204,7 @@ markets.post('/markets/:id/editions/new', async (c) => {
     return c.html(
       await editionPage(db, {
         title: '開催回を追加',
-        action: `/admin/markets/${m.row.id}/editions/new`,
+        action: `/admin/markets/${m.row.id}ions/new`,
         market: marketOf(m),
         values: form,
         errors: v.errors,
@@ -201,8 +212,24 @@ markets.post('/markets/:id/editions/new', async (c) => {
       400,
     )
   }
-  const id = await createEdition(db, m.row.id, v.value, { actor: { userId: currentUser(c).id } })
-  return c.redirect(`/admin/editions/${id}/edit?saved=1`, 302)
+  let id: string
+  try {
+    id = await createEdition(db, m.row.id, v.value, { actor: { userId: currentUser(c).id } })
+  } catch (e) {
+    const conflict = editionConflict(e)
+    if (!conflict) throw e
+    return c.html(
+      await editionPage(db, {
+        title: '開催回を追加',
+        action: `/admin/markets/${m.row.id}/editions/new`,
+        market: marketOf(m),
+        values: form,
+        errors: [conflict],
+      }),
+      400,
+    )
+  }
+  return c.redirect(`/admin/editions/${id}?saved=1`, 302)
 })
 
 // 開催回と親マーケット
@@ -213,14 +240,14 @@ const editionWithMarket = async (db: Db, id: string) => {
   return m ? { row, m } : null
 }
 
-markets.get('/editions/:id/edit', async (c) => {
+markets.get('/editions/:id', async (c) => {
   const db = c.get('db')
   const e = await editionWithMarket(db, c.req.param('id'))
   if (!e) return c.html(notFound(), 404)
   return c.html(
     await editionPage(db, {
       title: '開催回を編集',
-      action: `/admin/editions/${e.row.id}/edit`,
+      action: `/admin/editions/${e.row.id}`,
       market: marketOf(e.m),
       values: editionFormOf(e.row),
       saved: c.req.query('saved') === '1',
@@ -228,7 +255,7 @@ markets.get('/editions/:id/edit', async (c) => {
   )
 })
 
-markets.post('/editions/:id/edit', async (c) => {
+markets.post('/editions/:id', async (c) => {
   const db = c.get('db')
   const e = await editionWithMarket(db, c.req.param('id'))
   if (!e) return c.html(notFound(), 404)
@@ -238,7 +265,7 @@ markets.post('/editions/:id/edit', async (c) => {
     return c.html(
       await editionPage(db, {
         title: '開催回を編集',
-        action: `/admin/editions/${e.row.id}/edit`,
+        action: `/admin/editions/${e.row.id}`,
         market: marketOf(e.m),
         values: form,
         errors: v.errors,
@@ -246,8 +273,23 @@ markets.post('/editions/:id/edit', async (c) => {
       400,
     )
   }
-  await updateEdition(db, e.row, v.value, { actor: { userId: currentUser(c).id } })
-  return c.redirect(`/admin/editions/${e.row.id}/edit?saved=1`, 302)
+  try {
+    await updateEdition(db, e.row, v.value, { actor: { userId: currentUser(c).id } })
+  } catch (err) {
+    const conflict = editionConflict(err)
+    if (!conflict) throw err
+    return c.html(
+      await editionPage(db, {
+        title: '開催回を編集',
+        action: `/admin/editions/${e.row.id}`,
+        market: marketOf(e.m),
+        values: form,
+        errors: [conflict],
+      }),
+      400,
+    )
+  }
+  return c.redirect(`/admin/editions/${e.row.id}?saved=1`, 302)
 })
 
 export default markets

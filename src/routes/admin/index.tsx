@@ -266,7 +266,7 @@ admin.get('/markets', async (c) => {
   const q = c.req.query('q') ?? ''
   const page = toPage(c.req.query('page'))
   const { items, hasNext } = await listAdminMarkets(c.get('db'), { q, page })
-  const rows = items.map((m) => ({ href: `/admin/markets/${m.id}/edit`, label: m.name }))
+  const rows = items.map((m) => ({ href: `/admin/markets/${m.id}`, label: m.name }))
   return c.html(
     listPage({
       label: 'マーケット',
