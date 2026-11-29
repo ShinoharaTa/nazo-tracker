@@ -10,7 +10,7 @@ const bytes = (...parts: (number | string | Uint8Array | number[])[]) => {
   for (const p of parts) {
     if (typeof p === 'number') out.push(p)
     else if (typeof p === 'string') for (const ch of p) out.push(ch.charCodeAt(0))
-    else out.push(...p)
+    else for (const x of p) out.push(x)
   }
   return Uint8Array.from(out)
 }
@@ -112,7 +112,6 @@ const WITH_META = bytes(
   IPTC,
   COM,
   MPF,
-  ADOBE,
   DQT,
   sof(0xc0, 8, 8),
   DHT_DC,
@@ -200,11 +199,9 @@ describe('cleanJpeg: 正常な JPEG', () => {
 })
 
 describe('cleanJpeg: メタデータを落とす', () => {
-  it('Exif（GPS・Orientation・サムネ）・XMP・IPTC・COM・MPF を落とし、JFIF・ICC・Adobe・DQT 以降は元のまま', () => {
+  it('Exif（GPS・Orientation・サムネ）・XMP・ICC・IPTC・COM・MPF を落とし、JFIF・DQT 以降は元のまま', () => {
     const r = cleaned(WITH_META)
-    expect(r.bytes).toEqual(
-      bytes(SOI, APP0_JFIF, ICC, ADOBE, DQT, sof(0xc0, 8, 8), DHT_DC, DHT_AC, sos(), SCAN, EOI),
-    )
+    expect(r.bytes).toEqual(BASE)
     expectJpegShape(r.bytes)
   })
 
@@ -274,7 +271,7 @@ describe('cleanJpeg: メタデータを落とす', () => {
     )
   })
 
-  it('APP1〜APP15（残す 3 種以外）はすべて落とす', () => {
+  it('APP1〜APP15（Adobe の APP14 以外）はすべて落とす', () => {
     for (let m = 0xe1; m <= 0xef; m++) {
       const app = seg(m, bytes('payload-', m))
       const input = bytes(
@@ -387,12 +384,18 @@ describe('cleanJpeg: 不合格', () => {
     expect(reason(bytes(SOI, broken, DQT, sof(0xc0, 8, 8), sos(), SCAN, EOI))).toBe('bad_segment')
   })
 
-  it('長さ 2 の空セグメントが大量に続いても止まる', () => {
-    const empties = new Array(10_000).fill([0xff, 0xfe, 0x00, 0x02]).flat()
-    const input = bytes(SOI, empties, DQT, sof(0xc0, 8, 8), DHT_DC, DHT_AC, sos(), SCAN, EOI)
+  it('セグメントは EOI まで含めて 512 個まで（長さ 2 の COM を並べた物）', () => {
+    const coms = (k: number) => new Array(k).fill([0xff, 0xfe, 0x00, 0x02]).flat()
+    // COM 506 個 + DQT・SOF・DHT 2・SOS・EOI = 512
+    const input = bytes(SOI, coms(506), DQT, sof(0xc0, 8, 8), DHT_DC, DHT_AC, sos(), SCAN, EOI)
     expect(cleaned(input).bytes).toEqual(
       bytes(SOI, DQT, sof(0xc0, 8, 8), DHT_DC, DHT_AC, sos(), SCAN, EOI),
     )
+    expect(
+      reason(bytes(SOI, coms(507), DQT, sof(0xc0, 8, 8), DHT_DC, DHT_AC, sos(), SCAN, EOI)),
+    ).toBe('bad_segment')
+    // 大量に並べても上限で止まる
+    expect(reason(bytes(SOI, coms(100_000), EOI))).toBe('bad_segment')
   })
 
   it('0xFF の詰め物だけが末尾まで続く → bad_segment', () => {
@@ -517,7 +520,7 @@ describe('cleanJpeg: 最初の EOI で切る', () => {
     expect(has(r.bytes, '<script>')).toBe(false)
   })
 
-  it('progressive のスキャンの間の COM / APP1 は落とし、スキャンと DHT は残す（スキャンの数は同じ）', () => {
+  it('progressive のスキャンの間の COM / APP1 / APP2 は落とし、スキャンと DHT は残す（スキャンの数は同じ）', () => {
     const input = bytes(
       SOI,
       APP0_JFIF,
@@ -549,7 +552,6 @@ describe('cleanJpeg: 最初の EOI で切る', () => {
         DHT_AC,
         sos(1, 63),
         SCAN,
-        ICC,
         EOI,
       ),
     )
@@ -672,5 +674,357 @@ describe('cleanJpeg: JFIF のサムネ', () => {
     const copy = input.slice()
     cleaned(input)
     expect(input).toEqual(copy)
+  })
+})
+
+// 出力のマーカーを順に並べる（スキャンのデータは FF 00・RSTn・fill を読み飛ばす）。RSTn は 'rst' として数える
+const markersOf = (b: Uint8Array) => {
+  const out: string[] = []
+  let p = 2
+  for (;;) {
+    const m = b[p + 1]
+    out.push(m.toString(16))
+    if (m === 0xd9) return out
+    p += 2 + ((b[p + 2] << 8) | b[p + 3])
+    if (m !== 0xda) continue
+    for (;;) {
+      if (b[p] !== 0xff) {
+        p++
+        continue
+      }
+      let k = p + 1
+      while (b[k] === 0xff) k++
+      if (b[k] === 0x00) p = k + 1
+      else if (b[k] >= 0xd0 && b[k] <= 0xd7) {
+        out.push('rst')
+        p = k + 1
+      } else {
+        p = k - 1
+        break
+      }
+    }
+  }
+}
+// SOI の後ろに残ってよいマーカー: JFIF の APP0・DQT・SOF0/1/2・DHT・DRI・SOS・RSTn・EOI
+const ALLOWED = new Set(['e0', 'db', 'c0', 'c1', 'c2', 'c4', 'dd', 'da', 'rst', 'd9'])
+const expectOnlyAllowed = (out: Uint8Array) => {
+  const ms = markersOf(out)
+  expect(ms.filter((m) => !ALLOWED.has(m))).toEqual([])
+  // JFIF の APP0 は先頭の 1 つだけで、長さ 16
+  expect(ms.filter((m) => m === 'e0').length).toBeLessThanOrEqual(1)
+  if (ms[0] === 'e0') expect([...out.subarray(4, 6)]).toEqual([0, 16])
+}
+
+const fromHex = (h: string) => Uint8Array.from(h.match(/../g) ?? [], (x) => Number.parseInt(x, 16))
+
+// sharp（libjpeg-turbo / mozjpeg）で作った 16x16 のグラデーション。EXIF（Make・Orientation・GPS）入り。個人の写真ではない
+// baseline 4:2:0: APP1(Exif) DQT DQT SOF0 DHT x4 SOS EOI
+const SHARP_BASELINE = fromHex(
+  [
+    'ffd8ffe1011245786966000049492a000800000008000f010200080000007e0000001201030001000000010000',
+    '001a010500010000006e0000001b01050001000000760000002801030001000000020000001302030001000000',
+    '010000006987040001000000860000002588040001000000d40000000000000038630000e803000038630000e8',
+    '0300005465737443616d00060000900700040000003032313001910700040000000102030000a0070004000000',
+    '3031303001a0030001000000ffff000002a00400010000001000000003a0040001000000100000000000000002',
+    '0001000200020000004e0000000200050003000000f20000000000000023000000010000002700000001000000',
+    '9210000064000000ffdb004300100b0c0e0c0a100e0d0e1211101318281a181616183123251d283a333d3c3933',
+    '383740485c4e404457453738506d51575f626768673e4d71797064785c656763ffdb0043011112121815182f1a',
+    '1a2f63423842636363636363636363636363636363636363636363636363636363636363636363636363636363',
+    '6363636363636363636363ffc00011080010001003012200021101031101ffc400150001010000000000000000',
+    '0000000000000506ffc4001810000203000000000000000000000000000004052131ffc4001401010000000000',
+    '0000000000000000000000ffc4001811000301010000000000000000000000000002042131ffda000c03010002',
+    '110311003f009b5a3f285d68fca125a3f285d68fca08e20bf9a7ffd9',
+  ].join(''),
+)
+// progressive（mozjpeg）: APP1(Exif) DQT DQT SOF2 DHT DHT SOS DHT SOS DHT SOS DHT SOS EOI（スキャンの間に DHT）
+const SHARP_PROGRESSIVE = fromHex(
+  [
+    'ffd8ffe1011245786966000049492a000800000008000f010200080000007e0000001201030001000000010000',
+    '001a010500010000006e0000001b01050001000000760000002801030001000000020000001302030001000000',
+    '010000006987040001000000860000002588040001000000d40000000000000038630000e803000038630000e8',
+    '0300005465737443616d00060000900700040000003032313001910700040000000102030000a0070004000000',
+    '3031303001a0030001000000ffff000002a00400010000001000000003a0040001000000100000000000000002',
+    '0001000200020000004e0000000200050003000000f20000000000000023000000010000002700000001000000',
+    '9210000064000000ffdb00430010101010111012141412191b181b1925221f1f222538282b282b283855353e35',
+    '353e35554b5b4a454a5b4b876a5e5e6a879c837c839cbda9a9bdeee2eeffffffffdb0043011010101011101214',
+    '1412191b181b1925221f1f222538282b282b283855353e35353e35554b5b4a454a5b4b876a5e5e6a879c837c83',
+    '9cbda9a9bdeee2eeffffffffc20011080010001003012200021101031101ffc400150001010000000000000000',
+    '0000000000000506ffc40014010100000000000000000000000000000000ffda000c030100021003100000009b',
+    '5d25cfffc40017100003010000000000000000000000000000030461ffda0008010100013f004c78223c111e09',
+    '8f0fffc4001511010100000000000000000000000000000200ffda0008010201013f000effc400171101000300',
+    '00000000000000000000000005002232ffda0008010301013f00391cda7fffd9',
+  ].join(''),
+)
+
+// 3 成分 4:2:0 の baseline（DQT 2 つ・DHT 4 つ）。16x16 の 1 MCU（Y 4 ブロック + Cb + Cr、全部 DC 差分 0 / EOB）
+const DQT1 = seg(0xdb, bytes(0x01, new Array(64).fill(1)))
+const SOF_420 = seg(0xc0, bytes(8, u16(16), u16(16), 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1))
+const DHT_DC1 = seg(0xc4, bytes(0x01, 1, new Array(15).fill(0), 0x00))
+const DHT_AC1 = seg(0xc4, bytes(0x11, 1, new Array(15).fill(0), 0x00))
+const SOS_420 = seg(0xda, bytes(3, 1, 0x00, 2, 0x11, 3, 0x11, 0, 63, 0))
+const YUV420 = bytes(
+  SOI,
+  APP0_JFIF,
+  DQT,
+  DQT1,
+  SOF_420,
+  DHT_DC,
+  DHT_AC,
+  DHT_DC1,
+  DHT_AC1,
+  SOS_420,
+  0x00,
+  0x0f,
+  EOI,
+)
+
+describe('cleanJpeg: APPn は JFIF だけ残す', () => {
+  const rest = bytes(DQT, sof(0xc0, 8, 8), DHT_DC, DHT_AC, sos(), SCAN, EOI)
+
+  it('ICC の APP2 は落とす', () => {
+    expect(cleaned(bytes(SOI, APP0_JFIF, ICC, rest)).bytes).toEqual(BASE)
+  })
+
+  it('Adobe の APP14 は不合格（SOS の前でも後ろでも）', () => {
+    expect(cleanJpeg(bytes(SOI, APP0_JFIF, ADOBE, rest), 1600)).toEqual({
+      ok: false,
+      reason: 'unsupported_marker',
+    })
+    expect(cleanJpeg(bytes(BASE.subarray(0, -2), ADOBE, sos(), SCAN, EOI), 1600)).toEqual({
+      ok: false,
+      reason: 'unsupported_marker',
+    })
+  })
+
+  // 長さフィールドが後ろの APP1（Exif）まで覆う ICC / Adobe / JFIF
+  it('長さが後ろの Exif を覆う ICC → まとめて落ち、Exif は残らない', () => {
+    const exif = exifGps()
+    const id = bytes('ICC_PROFILE\0', 1, 1)
+    const icc = bytes(0xff, 0xe2, u16(2 + id.length + exif.length), id)
+    const r = cleaned(bytes(SOI, APP0_JFIF, icc, exif, rest))
+    expect(r.bytes).toEqual(BASE)
+    expect(has(r.bytes, 'Exif')).toBe(false)
+    expect(has(r.bytes, GPS_LAT.flatMap(u32))).toBe(false)
+  })
+
+  it('長さが後ろの Exif を覆う Adobe → 不合格', () => {
+    const exif = exifGps()
+    const id = bytes('Adobe', u16(100), u16(0), u16(0), 1)
+    const adobe = bytes(0xff, 0xee, u16(2 + id.length + exif.length), id)
+    expect(cleanJpeg(bytes(SOI, APP0_JFIF, adobe, exif, rest), 1600)).toEqual({
+      ok: false,
+      reason: 'unsupported_marker',
+    })
+  })
+
+  it('長さが後ろの Exif を覆う JFIF → 長さ 16 に書き換わり、Exif は残らない', () => {
+    const exif = exifGps()
+    const id = bytes('JFIF\0', 1, 1, 0, u16(1), u16(1), 0, 0)
+    const app0 = bytes(0xff, 0xe0, u16(2 + id.length + exif.length), id)
+    const r = cleaned(bytes(SOI, app0, exif, rest))
+    expect(r.bytes).toEqual(BASE)
+    expect(has(r.bytes, 'Exif')).toBe(false)
+  })
+
+  it('2 つ目の JFIF・SOI の直後でない JFIF は落とす', () => {
+    expect(cleaned(bytes(SOI, APP0_JFIF, APP0_JFIF, rest)).bytes).toEqual(BASE)
+    expect(cleaned(bytes(SOI, COM, APP0_JFIF, rest)).bytes).toEqual(bytes(SOI, rest))
+    expect(cleaned(bytes(BASE.subarray(0, -2), APP0_JFIF, sos(), SCAN, EOI)).bytes).toEqual(
+      bytes(BASE.subarray(0, -2), sos(), SCAN, EOI),
+    )
+  })
+})
+
+describe('cleanJpeg: 上限と早く返る', () => {
+  it('スキャンは 64 個まで', () => {
+    const scans = (k: number) => new Array(k).fill(bytes(sos(), SCAN))
+    const head = bytes(SOI, DQT, sof(0xc2, 8, 8), DHT_DC, DHT_AC)
+    expect(cleanJpeg(bytes(head, ...scans(64), EOI), 1600).ok).toBe(true)
+    expect(cleanJpeg(bytes(head, ...scans(65), EOI), 1600)).toEqual({
+      ok: false,
+      reason: 'bad_segment',
+    })
+  })
+
+  it('寸法の超過は SOF で返す（後ろが壊れていても too_large）', () => {
+    const junk = new Uint8Array(1024 * 1024).fill(0x41)
+    expect(cleanJpeg(bytes(SOI, DQT, sof(0xc0, 4000, 3000), junk), 1600)).toEqual({
+      ok: false,
+      reason: 'too_large',
+    })
+  })
+
+  it.each([Number.NaN, 0, -1, 1600.5, Number.POSITIVE_INFINITY])(
+    'maxEdge = %s → 例外ではなく too_large',
+    (maxEdge) => {
+      expect(cleanJpeg(BASE, maxEdge)).toEqual({ ok: false, reason: 'too_large' })
+    },
+  )
+})
+
+describe('cleanJpeg: 残すセグメントの形', () => {
+  const reason = (input: Uint8Array) => {
+    const r = cleanJpeg(input, 1600)
+    return r.ok ? 'ok' : r.reason
+  }
+  // SOF の中身を差し替えた入力。成分は id・サンプリング 1x1・量子化表 0
+  const withSof = (marker: number, payload: Uint8Array) =>
+    bytes(SOI, DQT, seg(marker, payload), DHT_DC, DHT_AC, sos(), SCAN, EOI)
+  const comps = (nf: number) => new Array(nf).fill(0).flatMap((_, i) => [i + 1, 0x11, 0])
+
+  it.each([
+    ['SOF1', 0xc1, bytes(8, u16(8), u16(8), 1, comps(1)), 'ok'],
+    ['精度 12', 0xc0, bytes(12, u16(8), u16(8), 1, comps(1)), 'bad_segment'],
+    ['成分 0', 0xc0, bytes(8, u16(8), u16(8), 0), 'bad_segment'],
+    ['成分 2', 0xc0, bytes(8, u16(8), u16(8), 2, comps(2)), 'bad_segment'],
+    ['成分 4（CMYK）', 0xc0, bytes(8, u16(8), u16(8), 4, comps(4)), 'bad_segment'],
+    ['成分 200', 0xc0, bytes(8, u16(8), u16(8), 200, comps(200)), 'bad_segment'],
+    ['長さが 1 多い', 0xc0, bytes(8, u16(8), u16(8), 1, comps(1), 0), 'bad_segment'],
+    ['長さが 1 足りない', 0xc0, bytes(8, u16(8), u16(8), 1, 1, 0x11), 'bad_segment'],
+    ['サンプリング 0', 0xc0, bytes(8, u16(8), u16(8), 1, 1, 0x01, 0), 'bad_segment'],
+    ['サンプリング 5', 0xc0, bytes(8, u16(8), u16(8), 1, 1, 0x51, 0), 'bad_segment'],
+    ['量子化表 4', 0xc0, bytes(8, u16(8), u16(8), 1, 1, 0x11, 4), 'bad_segment'],
+    ['SOF3（lossless）', 0xc3, bytes(8, u16(8), u16(8), 1, comps(1)), 'unsupported_marker'],
+    ['SOF9（算術符号）', 0xc9, bytes(8, u16(8), u16(8), 1, comps(1)), 'unsupported_marker'],
+    ['SOF15', 0xcf, bytes(8, u16(8), u16(8), 1, comps(1)), 'unsupported_marker'],
+  ])('SOF: %s → %s', (_, marker, payload, want) => {
+    expect(reason(withSof(marker, payload))).toBe(want)
+  })
+
+  const withSos = (payload: Uint8Array) =>
+    bytes(SOI, DQT, sof(0xc0, 8, 8), DHT_DC, DHT_AC, seg(0xda, payload), SCAN, EOI)
+  it.each([
+    ['Ns 0', bytes(0, 0, 63, 0)],
+    ['Ns 2（SOF は 1 成分）', bytes(2, 1, 0, 2, 0, 0, 63, 0)],
+    ['長さが 1 多い', bytes(1, 1, 0, 0, 63, 0, 0)],
+    ['長さが 1 足りない', bytes(1, 1, 0, 0, 63)],
+    ['中身なし', bytes()],
+  ])('SOS: %s → bad_segment', (_, payload) => {
+    expect(reason(withSos(payload))).toBe('bad_segment')
+  })
+
+  it('SOS: 3 成分の SOF なら Ns 3 まで', () => {
+    expect(cleaned(YUV420).bytes).toEqual(YUV420)
+  })
+
+  it.each([
+    ['長さ 3', bytes(0)],
+    ['長さ 5', bytes(0, 1, 0)],
+  ])('DRI: %s → bad_segment', (_, payload) => {
+    const input = bytes(
+      SOI,
+      DQT,
+      seg(0xdd, payload),
+      sof(0xc0, 8, 8),
+      DHT_DC,
+      DHT_AC,
+      sos(),
+      SCAN,
+      EOI,
+    )
+    expect(reason(input)).toBe('bad_segment')
+  })
+
+  const withDqt = (payload: Uint8Array) =>
+    bytes(SOI, seg(0xdb, payload), sof(0xc0, 8, 8), DHT_DC, DHT_AC, sos(), SCAN, EOI)
+  it.each([
+    ['Pq=0 で 64 バイト', bytes(0x00, new Array(64).fill(1)), 'ok'],
+    ['Pq=1 で 128 バイト', bytes(0x10, new Array(128).fill(1)), 'ok'],
+    ['表 2 つ', bytes(0x00, new Array(64).fill(1), 0x01, new Array(64).fill(1)), 'ok'],
+    ['63 バイト', bytes(0x00, new Array(63).fill(1)), 'bad_segment'],
+    ['65 バイト', bytes(0x00, new Array(65).fill(1)), 'bad_segment'],
+    ['Pq=1 で 64 バイト', bytes(0x10, new Array(64).fill(1)), 'bad_segment'],
+    ['Pq=2', bytes(0x20, new Array(64).fill(1)), 'bad_segment'],
+    ['Tq=4', bytes(0x04, new Array(64).fill(1)), 'bad_segment'],
+    ['中身なし', bytes(), 'bad_segment'],
+  ])('DQT: %s → %s', (_, payload, want) => {
+    expect(reason(withDqt(payload))).toBe(want)
+  })
+
+  const withDht = (payload: Uint8Array) =>
+    bytes(SOI, DQT, sof(0xc0, 8, 8), seg(0xc4, payload), sos(), SCAN, EOI)
+  const counts = (first: number) => [first, ...new Array(15).fill(0)]
+  it.each([
+    ['値 1 つ', bytes(0x00, counts(1), 0), 'ok'],
+    ['表 2 つ', bytes(0x00, counts(1), 0, 0x13, counts(2), 1, 2), 'ok'],
+    ['値が足りない', bytes(0x00, counts(2), 0), 'bad_segment'],
+    ['値が 1 多い', bytes(0x00, counts(1), 0, 0), 'bad_segment'],
+    ['個数の途中で終わる', bytes(0x00, 1, 0, 0), 'bad_segment'],
+    ['Tc=2', bytes(0x20, counts(1), 0), 'bad_segment'],
+    ['Th=4', bytes(0x04, counts(1), 0), 'bad_segment'],
+    [
+      '個数の合計 257',
+      bytes(0x00, [255, 2, ...new Array(14).fill(0)], new Array(257).fill(0)),
+      'bad_segment',
+    ],
+    ['中身なし', bytes(), 'bad_segment'],
+  ])('DHT: %s → %s', (_, payload, want) => {
+    expect(reason(withDht(payload))).toBe(want)
+  })
+
+  it('SOS の前に DQT か DHT が無い → bad_segment', () => {
+    expect(reason(bytes(SOI, sof(0xc0, 8, 8), DHT_DC, DHT_AC, sos(), SCAN, EOI))).toBe(
+      'bad_segment',
+    )
+    expect(reason(bytes(SOI, DQT, sof(0xc0, 8, 8), sos(), SCAN, EOI))).toBe('bad_segment')
+  })
+
+  it('スキャンのデータが空 → bad_segment', () => {
+    const head = bytes(SOI, DQT, sof(0xc2, 8, 8), DHT_DC, DHT_AC)
+    expect(reason(bytes(head, sos(), EOI))).toBe('bad_segment')
+    expect(reason(bytes(head, sos(), DHT_AC, sos(), SCAN, EOI))).toBe('bad_segment')
+    expect(reason(bytes(head, sos(), 0xff, 0xff, EOI))).toBe('bad_segment')
+  })
+})
+
+describe('cleanJpeg: 現実の形', () => {
+  it('3 成分 4:2:0 の baseline（DQT 2・DHT 4）はそのまま通る', () => {
+    const r = cleaned(YUV420)
+    expect([r.width, r.height]).toEqual([16, 16])
+    expectOnlyAllowed(r.bytes)
+  })
+
+  it.each([
+    ['baseline 4:2:0', SHARP_BASELINE, 'c0'],
+    ['progressive（mozjpeg）', SHARP_PROGRESSIVE, 'c2'],
+  ])('sharp の %s: EXIF を落とし、残りのセグメントは元の並びのまま', (_, input, sofMarker) => {
+    expect(has(input, 'Exif')).toBe(true)
+    expect(has(input, 'TestCam')).toBe(true)
+    const r = cleaned(input)
+    expect([r.width, r.height]).toEqual([16, 16])
+    expect(has(r.bytes, 'Exif')).toBe(false)
+    expect(has(r.bytes, 'TestCam')).toBe(false)
+    expectOnlyAllowed(r.bytes)
+    // 入力から APP1 だけを抜いた並び（DHT・SOS の数と順序が同じ）
+    expect(markersOf(r.bytes)).toEqual(markersOf(input).filter((m) => m !== 'e1'))
+    expect(markersOf(r.bytes)).toContain(sofMarker)
+    // APP1 の後ろは元のバイト列のまま
+    const app1End = 4 + ((input[4] << 8) | input[5])
+    expect(r.bytes).toEqual(bytes(SOI, input.subarray(app1End)))
+  })
+
+  it('progressive（mozjpeg）はスキャン 4 つ・DHT 5 つ（うち 3 つはスキャンの間）', () => {
+    const ms = markersOf(cleaned(SHARP_PROGRESSIVE).bytes)
+    expect(ms.filter((m) => m === 'da').length).toBe(4)
+    expect(ms.filter((m) => m === 'c4').length).toBe(5)
+  })
+})
+
+describe('cleanJpeg: 冪等', () => {
+  const thumbJfif = seg(0xe0, bytes('JFIF\0', 1, 2, 1, u16(72), u16(72), 1, 1, 'RGB'))
+  it.each([
+    ['BASE', BASE],
+    ['メタデータ入り', WITH_META],
+    ['4:2:0', YUV420],
+    ['sharp baseline', SHARP_BASELINE],
+    ['sharp progressive', SHARP_PROGRESSIVE],
+    [
+      'JFIF のサムネ入り + EOI の後ろ',
+      bytes(SOI, thumbJfif, DQT, sof(0xc0, 8, 8), DHT_DC, DHT_AC, sos(), SCAN, EOI, 'trail'),
+    ],
+  ])('%s: 出力をもう一度通すと同じバイト列', (_, input) => {
+    const once = cleaned(input).bytes
+    expect(cleaned(once).bytes).toEqual(once)
+    expectOnlyAllowed(once)
   })
 })
