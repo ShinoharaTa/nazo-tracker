@@ -433,7 +433,7 @@ export const WorkRunsSection = ({ workId, runs }: { workId: string; runs: readon
   <div class="sect">
     <h2>回</h2>
     {runs.length ? (
-      <Menu>
+      <Menu cls="keepnote">
         {runs.map((r) => (
           <MenuItem
             label={[runChannelLabels[r.channel], runPlace(r), formatPeriod(r)]
@@ -554,7 +554,7 @@ export const MarketEditionsSection = ({
   <div class="sect">
     <h2>開催回</h2>
     {editions.length ? (
-      <Menu>
+      <Menu cls="keepnote">
         {editions.map((e) => (
           <MenuItem
             label={[e.label, formatPeriod({ ...e, isPermanent: 0 }), e.venueName]
@@ -626,7 +626,7 @@ export const EditionBoothsSection = ({
   <div class="sect">
     <h2>ブース</h2>
     {booths.length ? (
-      <Menu>
+      <Menu cls="keepnote">
         {booths.map((b) => (
           <MenuItem
             label={[b.boothNo, b.nameAsListed, b.days].filter(Boolean).join(' · ')}
