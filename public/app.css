@@ -1203,14 +1203,18 @@ nav.bn a,
 .menu > a {
   text-decoration: none;
 }
-/* 統計の積み謎: 長い題名は折り返し、経過日数は折り返さず右端に残す */
-.menu.backlog > a {
+/* 統計の積み謎（backlog）: 長い題名は折り返し、経過日数は折り返さず右端に残す。
+   管理画面の一覧（keepnote）: 長い名前は折り返し、右端の「編集」は割らない */
+.menu.backlog > a,
+.menu.keepnote > a {
   overflow-wrap: anywhere;
 }
-.menu.backlog > a > * {
+.menu.backlog > a > *,
+.menu.keepnote > a > * {
   min-width: 0;
 }
-.menu.backlog > a > .note {
+.menu.backlog > a > .note,
+.menu.keepnote > a > .note {
   white-space: nowrap;
   flex-shrink: 0;
 }

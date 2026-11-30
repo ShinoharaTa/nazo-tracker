@@ -282,7 +282,7 @@ export const Switch = (props: {
   </label>
 )
 
-// cls は修飾クラス（例: 統計の積み謎の backlog）
+// cls は修飾クラス（統計の積み謎の backlog、管理画面の一覧の keepnote。どちらも右端の注記を折り返さない）
 export const Menu = ({ children, cls }: { children?: Child; cls?: string }) => (
   <div class={cls ? `menu ${cls}` : 'menu'}>{children}</div>
 )
